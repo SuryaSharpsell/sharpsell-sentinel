@@ -1,4 +1,4 @@
-"""Database tables. M1/M2 tables are live; M3-M5 tables are added in their milestones.
+"""Database tables. M1-M3 tables are live; M4-M5 tables are added in their milestones.
 
 JSON-shaped fields are stored as text (`*_json`) and read with json.loads.
 """
@@ -102,6 +102,42 @@ class Screen(SQLModel, table=True):
     figma_png_path: str | None = None
     text_json: str = "[]"  # visible text strings on the frame
     notes: str | None = None
+
+
+class TestcaseVersion(SQLModel, table=True):
+    """One saved state of the test plan. v0 = uploaded file, v1 = first AI plan, then edits / regenerations / re-uploads.
+
+    A version is locked once approved (and v0 always is): the next edit copies it into a new version.
+    """
+
+    id: int | None = Field(default=None, primary_key=True)
+    job_id: str = Field(index=True, foreign_key="job.id")
+    version_no: int
+    source: str  # uploaded | ai | edited
+    note: str = ""
+    created_at: datetime = Field(default_factory=now)
+    approved_at: datetime | None = None
+
+
+class TestCase(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    version_id: int = Field(index=True, foreign_key="testcaseversion.id")
+    order: int = 0
+    tc_id: str  # TC-CW-001 (or the uploaded file's own ID)
+    title: str
+    requirement_ids_json: str = "[]"  # list[str]
+    priority: str = ""  # P0-P3
+    type: str = ""  # auto_e2e | auto_lower | auto_stubbed | manual_assisted | manual_exploratory
+    reason: str = ""
+    platforms_json: str = "[]"  # list of android | ios | web
+    preconditions: str = ""
+    steps_json: str = "[]"  # list[str]
+    expected: str = ""
+    test_data: str = ""
+    fixtures: str = ""
+    automation_path: str = ""  # what would make a manual case automatable
+    notes: str = ""  # manual: evidence to capture, device; uploaded: extra columns
+    source_tc_id: str | None = None  # the uploaded case this one comes from (diff v0 vs AI)
 
 
 class LlmCall(SQLModel, table=True):

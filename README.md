@@ -3,15 +3,21 @@
 Local web app that takes a PRD, Figma and builds, and walks a feature through the 9-step test pipeline:
 inputs → requirements and PRD gaps → test plan → review → element IDs → Maestro flows → run and fix → suite run → report.
 
-**This is v0.1 (milestones M1 + M2 of the build spec).** Working now:
+**This is v0.2 (milestones M1–M3 of the build spec).** Working now:
 
 - Home, New job and Job pages, with live progress over a WebSocket (reload-safe, reconnects by itself)
-- Step 1 **Read inputs**: PRD (PDF/DOCX) to Markdown with page refs, Figma via the REST API (frames, on-screen text, PNGs) or PNG uploads, existing test cases (XLSX/CSV, columns matched automatically), APK / iOS simulator `.app` app-ID check, web URL check
+- Step 1 **Read inputs**: PRD (PDF/DOCX) to Markdown with page refs, Figma via the REST API (frames, on-screen text, PNGs) or PNG uploads, existing test cases (XLSX/CSV, columns matched automatically; saved as plan **v0**), APK / iOS simulator `.app` app-ID check, web URL check
 - Step 2 **Requirements and PRD gaps** with Claude: numbered `REQ-<KEY>-NN` requirements with acceptance criteria and PRD source, plus questions for the PM that you can answer or ignore in the UI
+- Step 3 **Test plan** with Claude: `TC-<KEY>-NNN` cases with priority (P0–P3), type (`auto_e2e`, `auto_lower`, `auto_stubbed`, `manual_assisted`, `manual_exploratory`) and the rubric rule behind it, steps, expected result, test data, fixtures, and a path to automation for manual cases. Uses requirements, Figma screens, gap answers and your uploaded cases (their IDs are kept when they look like real IDs, and every uploaded case is linked or listed as dropped). Code check: every requirement has at least one case (one fill-in AI call, then the step fails and names the requirement)
+- Step 4 **Review**: the job shows "Waiting for you" until you click **Approve plan**
+- **Test cases tab**: table with search and filters (priority, type, requirement), side panel to view and edit a case, add and delete cases, version picker, Compare, Download XLSX / CSV, Upload edited file, Regenerate, Approve plan
+- **Versions**: v0 = uploaded file, v1 = AI plan, then a new version on the first edit after an approval, on Regenerate, and on each re-uploaded file. Edits to an unapproved version update it in place (each edit is logged). Approved versions and v0 are never changed
+- **Compare**: any two versions (shortcuts: uploaded vs AI plan, previous vs latest). Summary counts, changed cells highlighted, click a row for old and new side by side, plus a requirement coverage view (gained and lost)
+- **Export**: XLSX with 4 sheets (Test cases, Requirements, Manual list, Changes; Changes is filled when you download from Compare) and CSV (Test cases only, UTF-8 with BOM). The XLSX has Priority and Type dropdowns, and uploading it back creates a new version whose diff shows exactly what you changed
 - Dry run mode: all 9 steps with stubs, no AI and no uploads
-- Cancel a job, retry any step, "run again" for steps 1–2
+- Cancel a job, retry any step, "Run again" for steps 1–2 and "Regenerate plan" for step 3
 
-Steps 3–9 show "Arrives in M3/M4/M5" and are skipped.
+Steps 5–9 show "Arrives in M4/M5" and are skipped after you approve the plan.
 
 ## Setup (once, on the QA Mac)
 
@@ -40,7 +46,15 @@ The first run installs Python packages into `backend/.venv`. The built UI is in 
 
 Try it in this order:
 1. **New job → tick Dry run → Start.** Watch all 9 steps tick through. Reload the page mid-run: the state is the same.
-2. **A real job:** upload a PRD, add a Figma link (or PNG exports) and a build or web URL. Step 2 lists requirements and PRD gaps. Answer the gaps, then click **Run again** on step 2 to use the answers.
+2. **A real job:** upload a PRD, add a Figma link (or PNG exports), a build or web URL, and optionally your current test cases. Step 2 lists requirements and PRD gaps; step 3 writes the plan and the job waits for you.
+3. **Test cases tab:** filter, open a case, edit it, then **Approve plan**. Edit again after approving: a new version starts. Use **Compare → Uploaded vs AI plan** to see what the AI changed from your file.
+4. **Round trip:** Download XLSX, change a priority and delete a row in Excel, then **Upload edited file**. Compare previous vs latest shows just those changes.
+
+No API key handy? `TESTPILOT_FAKE_AI=1 ./testpilot ui` runs every step with an offline stand-in for Claude (placeholder text, for trying the screens only).
+
+### Test case spreadsheet columns
+
+Download and upload use the same headers, in this order: ID, Title, Requirement, Priority, Type, Reason, Platforms, Preconditions, Steps, Expected, Test data, Automation path, Notes. The first 11 are the build spec's fixed order; the last two come back on upload so nothing is lost. Steps are one per line (numbering is optional), requirements and platforms are comma-separated. A re-uploaded file needs the ID column so cases can be matched; rows without an ID become new cases. Columns missing from the file keep their values from the latest version.
 
 ## Folders
 
@@ -50,12 +64,16 @@ config.example.toml       copy to config.toml (gitignored)
 backend/app/
   api/                    REST (jobs.py) and WebSocket (ws.py)
   engine/pipeline.py      runs steps in order, saves state, emits events
-  engine/steps/           s1_ingest.py, s2_requirements.py, stubs.py
-  agents/claude.py        Claude wrapper: JSON schema check, one retry, token logging
-  agents/prompts/         one .md prompt per AI step (versioned)
+  api/testcases.py        test cases: versions, edit, approve, diff, export, re-upload
+  engine/steps/           s1_ingest.py, s2_requirements.py, s3_plan.py, s4_review.py, stubs.py
+  versions.py             test case versions: copy-on-write edits, coverage, diff, spreadsheet rows
+  exporters/              xlsx.py (4 sheets), csv.py (UTF-8 BOM), columns.py
+  agents/claude.py        Claude wrapper: JSON schema check, one retry, token logging, {{include:x}} in prompts
+  agents/prompts/         one .md prompt per AI step (versioned); rubric.md = manual vs automation rubric
+  agents/fake.py          offline stand-in for Claude (TESTPILOT_FAKE_AI=1, tests)
   parsers/                prd, figma, testcases, builds
   db/models.py            SQLite tables
-backend/tests/            pytest (15 tests, fake AI + fake Figma)
+backend/tests/            pytest (33 tests, fake AI + fake Figma)
 frontend/src/             React + Vite + Tailwind
 data/                     jobs, uploads, testpilot.db (gitignored)
 ```
@@ -76,8 +94,11 @@ cd frontend && npm run build                              # rebuild frontend/dis
 - Uploads and results stay in `data/` on this Mac.
 - Get infosec approval for the AI provider setup before uploading client PRDs.
 
+## Changing the rubric
+
+`backend/app/agents/prompts/rubric.md` is copied from the strategy doc and pulled into the step 3 prompts with `{{include:rubric}}`. Edit it there and bump its version line; `llm_calls.prompt_version` records both, e.g. `s3_plan@1+rubric@1`.
+
 ## Next (from the build spec)
 
-- **M3** Test plan (step 3), review and approve (step 4), versions, diff, XLSX/CSV export
-- **M4** Maestro runner: devices, build install, live steps, evidence report
+- **M4** Maestro runner: devices, build install, live steps, evidence report, step 9 summary and branch
 - **M5** Element-ID check, flow writer, run-and-fix loop

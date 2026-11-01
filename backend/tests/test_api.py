@@ -1,26 +1,6 @@
 from __future__ import annotations
 
-import pytest
-from fastapi.testclient import TestClient
-
-from tests.conftest import figma_transport, wait_for
-
-
-@pytest.fixture
-def client(monkeypatch):
-    from app.engine.steps import s1_ingest
-    from app.parsers.figma import FigmaClient
-
-    monkeypatch.setattr(s1_ingest, "FigmaClient", lambda token: FigmaClient(token, transport=figma_transport()))
-
-    class FakeResp:
-        status_code = 200
-
-    monkeypatch.setattr(s1_ingest.httpx, "get", lambda *a, **k: FakeResp())
-    from app.main import app
-
-    with TestClient(app) as c:
-        yield c
+from tests.conftest import wait_for
 
 
 def test_meta(client):
@@ -72,10 +52,10 @@ def test_real_job_ingest_and_requirements(client, sample_pdf, sample_csv, ios_ap
     assert r.status_code == 200, r.text
     job_id = r.json()["id"]
     job = wait_for(client, job_id)
-    assert job["status"] == "done", job
+    assert job["status"] == "waiting", job
     statuses = {s["key"]: s["status"] for s in job["steps"]}
     assert statuses["s1_ingest"] == "done" and statuses["s2_requirements"] == "done"
-    assert statuses["s3_plan"] == "skipped"
+    assert statuses["s3_plan"] == "done" and statuses["s4_review"] == "waiting"
     s1 = next(s for s in job["steps"] if s["key"] == "s1_ingest")
     assert "2 Figma frames" in s1["summary"] and "2 uploaded test cases" in s1["summary"]
 
@@ -93,10 +73,10 @@ def test_real_job_ingest_and_requirements(client, sample_pdf, sample_csv, ios_ap
     # Retry step 2: answered gap is kept, and the same question is not added again
     assert client.post(f"/api/jobs/{job_id}/steps/s2_requirements/retry").status_code == 200
     job = wait_for(client, job_id)
-    assert job["status"] == "done"
+    assert job["status"] == "waiting"
     gaps = client.get(f"/api/jobs/{job_id}/gaps").json()
     assert len(gaps) == 1 and gaps[0]["answer"] == "40 characters"
-    assert job["ai_usage"]["calls"] == 2
+    assert job["ai_usage"]["calls"] == 4  # step 2 and step 3, twice
 
 
 def test_missing_figma_token_fails_step_with_clear_message(client, sample_pdf, monkeypatch):

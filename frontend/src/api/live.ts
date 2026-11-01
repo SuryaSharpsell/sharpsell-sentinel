@@ -5,7 +5,7 @@ import { api, type JobEvent } from "./client";
 /**
  * Loads the job's activity log, then keeps it live over the WebSocket.
  * Reconnects with backoff and asks the server to replay anything newer than the last event seen.
- * Also refreshes the job, requirements and gaps queries when the matching events arrive.
+ * Also refreshes the job, requirements, gaps and test plan queries when the matching events arrive.
  */
 export function useJobLive(jobId: string) {
   const qc = useQueryClient();
@@ -34,6 +34,12 @@ export function useJobLive(jobId: string) {
       if (types.has("requirements.updated")) qc.invalidateQueries({ queryKey: ["requirements", jobId] });
       if (types.has("gaps.updated")) qc.invalidateQueries({ queryKey: ["gaps", jobId] });
       if (types.has("step.status")) qc.invalidateQueries({ queryKey: ["screens", jobId] });
+      if ([...types].some((t) => t.startsWith("testcases."))) {
+        qc.invalidateQueries({ queryKey: ["plan", jobId] });
+        qc.invalidateQueries({ queryKey: ["versions", jobId] });
+        qc.invalidateQueries({ queryKey: ["diff", jobId] });
+        qc.invalidateQueries({ queryKey: ["job", jobId] });
+      }
     };
 
     const connect = () => {

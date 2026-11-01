@@ -34,11 +34,17 @@ def set_fake_responder(fn: Callable[[str, str], str] | None) -> None:
 
 
 def load_prompt(name: str) -> tuple[str, str]:
-    """Returns (text, version)."""
+    """Returns (text, version). `{{include:<name>}}` pulls in another prompt file (e.g. the rubric);
+    its version is added to the version string, so llm_calls shows both."""
     text = (PROMPTS / f"{name}.md").read_text()
     m = re.match(r"<!--\s*version:\s*(\S+)\s*-->\s*\n", text)
-    version = m.group(1) if m else "0"
-    return (text[m.end():] if m else text), f"{name}@{version}"
+    version = f"{name}@{m.group(1) if m else '0'}"
+    body = text[m.end():] if m else text
+    for inc in re.findall(r"\{\{include:([a-z0-9_]+)\}\}", body):
+        inc_text, inc_version = load_prompt(inc)
+        body = body.replace(f"{{{{include:{inc}}}}}", inc_text.strip())
+        version += f"+{inc_version}"
+    return body, version
 
 
 def extract_json(text: str) -> Any:

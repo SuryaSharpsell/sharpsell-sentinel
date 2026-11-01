@@ -1,6 +1,6 @@
 """Step 1: read every input and save normalized artifacts.
 
-PRD -> artifacts/prd.md · Figma -> screens table + artifacts/figma/*.png · test cases -> artifacts/testcases_uploaded.json
+PRD -> artifacts/prd.md · Figma -> screens table + artifacts/figma/*.png · test cases -> artifacts/testcases_uploaded.json + test plan v0
 builds -> artifacts/builds.json (detected app IDs) · web URL -> reachability check
 """
 from __future__ import annotations
@@ -12,6 +12,7 @@ from pathlib import Path
 import httpx
 from sqlmodel import delete
 
+from app import versions
 from app.db import session
 from app.db.models import Screen
 from app.engine.context import StepContext, StepError, StepResult
@@ -109,6 +110,10 @@ def _run(ctx: StepContext) -> StepResult:
         ctx.log(f"Test cases: {len(parsed.rows)} row(s). Columns: {mapped}", data={"mapping": parsed.mapping})
         if parsed.unmapped:
             ctx.warn(f"Columns kept as notes: {', '.join(parsed.unmapped)}")
+        rows, warnings = versions.rows_from_sheet(parsed.rows, ctx.job.feature_key, present={v for v in parsed.mapping.values() if v})
+        for w in warnings:
+            ctx.warn(w)
+        versions.replace_uploaded(ctx.job_id, rows, note=f"Uploaded {tcs[0].filename}")
         summary.append(f"{len(parsed.rows)} uploaded test case{'s' if len(parsed.rows) != 1 else ''}")
 
     # ---- Builds ------------------------------------------------------------

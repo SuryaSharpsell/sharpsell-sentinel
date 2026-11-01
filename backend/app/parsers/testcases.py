@@ -8,10 +8,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-# Standard columns, in export order (same as the download template in M3)
+# Standard columns (the XLSX export uses the same headers, so a downloaded file uploads back cleanly)
 STANDARD = [
-    "id", "title", "requirement", "priority", "type", "preconditions",
-    "steps", "expected", "test_data", "platforms", "notes",
+    "id", "title", "requirement", "priority", "type", "reason", "platforms", "preconditions",
+    "steps", "expected", "test_data", "automation_path", "notes",
 ]
 
 SYNONYMS: dict[str, list[str]] = {
@@ -20,11 +20,13 @@ SYNONYMS: dict[str, list[str]] = {
     "requirement": ["requirement", "req", "req id", "requirement id", "user story", "story", "feature", "module", "jira"],
     "priority": ["priority", "severity", "p"],
     "type": ["type", "test type", "category", "automation", "manual/automation"],
+    "reason": ["reason", "rationale", "type reason", "disposition reason"],
     "preconditions": ["precondition", "preconditions", "pre condition", "pre-condition", "prerequisite", "prerequisites", "setup"],
     "steps": ["steps", "test steps", "step", "procedure", "actions", "steps to reproduce", "test procedure"],
     "expected": ["expected", "expected result", "expected results", "expected outcome", "expected behaviour", "expected behavior"],
     "test_data": ["test data", "data", "input", "inputs"],
     "platforms": ["platform", "platforms", "device", "os"],
+    "automation_path": ["automation path", "path to automation", "automatable when", "to automate"],
     "notes": ["notes", "remarks", "comments", "comment", "actual result", "status"],
 }
 
@@ -88,7 +90,8 @@ def _read_rows(path: Path) -> tuple[list[str], list[list[str]], str | None]:
 
         wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
         best = None
-        for ws in wb.worksheets:
+        named = [ws for ws in wb.worksheets if ws.title.strip().lower() == "test cases"]  # our own export
+        for ws in named or wb.worksheets:
             rows = [["" if v is None else str(v).strip() for v in r] for r in ws.iter_rows(values_only=True)]
             filled = sum(1 for r in rows if sum(1 for v in r if v) >= 2)
             if best is None or filled > best[0]:

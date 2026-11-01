@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -9,7 +10,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import jobs, ws
+from app.api import jobs, testcases, ws
 from app.config import REPO_ROOT
 from app.db import get_engine
 from app.engine.pipeline import recover_interrupted_jobs
@@ -23,13 +24,19 @@ DIST = REPO_ROOT / "frontend" / "dist"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     bus.bind_loop(asyncio.get_running_loop())
+    if os.environ.get("TESTPILOT_FAKE_AI") == "1":
+        from app.agents import claude, fake
+
+        claude.set_fake_responder(fake.respond)
+        logging.getLogger("testpilot").warning("TESTPILOT_FAKE_AI=1: AI replies are offline placeholders, not Claude")
     get_engine()
     recover_interrupted_jobs()
     yield
 
 
-app = FastAPI(title="Test Pilot", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Test Pilot", version="0.2.0", lifespan=lifespan)
 app.include_router(jobs.router)
+app.include_router(testcases.router)
 app.include_router(ws.router)
 
 
@@ -42,7 +49,7 @@ if (DIST / "assets").exists():
     app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
 
 
-@app.get("/{path:path}", include_in_schema=False)
+@app.api_route("/{path:path}", methods=["GET", "HEAD"], include_in_schema=False)
 def spa(path: str):
     if path.startswith(("api/", "ws/")):
         raise HTTPException(404)

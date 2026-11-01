@@ -35,11 +35,13 @@ export function StepTracker({
   events,
   onRetry,
   retrying,
+  onReview,
 }: {
   job: Job;
   events: JobEvent[];
   onRetry: (step: string) => void;
   retrying: boolean;
+  onReview?: () => void;
 }) {
   const progress: Record<string, { done: number; total: number; message: string }> = {};
   for (const e of events) {
@@ -105,14 +107,19 @@ export function StepTracker({
                 </button>
               </div>
             )}
-            {s.status === "done" && !job.running && (s.key === "s1_ingest" || s.key === "s2_requirements") && (
+            {s.status === "waiting" && s.key === "s4_review" && onReview && (
+              <button className="btn-primary mt-1.5 px-2.5 py-1 text-xs" onClick={onReview}>
+                Review test cases →
+              </button>
+            )}
+            {s.status === "done" && !job.running && ["s1_ingest", "s2_requirements", "s3_plan"].includes(s.key) && (
               <button
                 className="mt-1 text-xs text-slate-400 hover:text-indigo-600"
                 disabled={retrying}
                 onClick={() => onRetry(s.key)}
-                title="Run this step and the ones after it again"
+                title={s.key === "s3_plan" ? "Write a new AI plan, saved as a new version" : "Run this step and the ones after it again"}
               >
-                Run again
+                {s.key === "s3_plan" ? "Regenerate plan" : "Run again"}
               </button>
             )}
           </div>

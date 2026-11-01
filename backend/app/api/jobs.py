@@ -18,6 +18,12 @@ from app.events import event_to_dict
 
 router = APIRouter(prefix="/api")
 
+
+def claude_fake_on() -> bool:
+    from app.agents import claude
+
+    return claude._fake is not None
+
 ALLOWED = {
     "prd": {".pdf", ".docx", ".md", ".txt"},
     "figma_png": {".png", ".jpg", ".jpeg"},
@@ -91,7 +97,14 @@ def _job_out(job: Job, with_details: bool = False) -> dict:
         d["inputs"] = [
             {"id": i.id, "kind": i.kind, "filename": i.filename, "url": i.url} for i in inputs
         ]
+        from app import versions
+
+        lv = versions.latest(job.id)
         d["counts"] = {"requirements": n_req, "open_gaps": n_gaps, "screens": n_screens}
+        d["plan"] = None if lv is None else {
+            "version": lv.version_no, "source": lv.source, "approved": lv.approved_at is not None,
+            "cases": versions.count_cases([lv.id]).get(lv.id, 0),
+        }
         d["ai_usage"] = {
             "calls": len(calls),
             "input_tokens": sum(c.input_tokens for c in calls),
@@ -120,6 +133,7 @@ def meta():
             "figma_token": bool(s.figma_token),
             "app_repo": s.app_repo_path.exists(),
             "app_repo_path": str(s.app_repo_path),
+            "fake_ai": claude_fake_on(),
         },
         "models": s.models,
     }

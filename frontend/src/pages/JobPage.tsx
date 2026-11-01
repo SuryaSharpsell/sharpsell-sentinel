@@ -6,6 +6,7 @@ import { useJobLive } from "../api/live";
 import { ActivityLog } from "../components/ActivityLog";
 import { GapsPanel } from "../components/GapsPanel";
 import { StepTracker } from "../components/StepTracker";
+import JobTestCases from "./JobTestCases";
 import { APP_LABELS, Empty, ErrorNote, Spinner, StatusBadge } from "../components/ui";
 
 type Tab = "progress" | "requirements" | "cases" | "flows";
@@ -37,7 +38,7 @@ export default function JobPage() {
   const tabs: { key: Tab; label: string; badge?: number }[] = [
     { key: "progress", label: "Progress", badge: job.counts?.open_gaps || undefined },
     { key: "requirements", label: "Requirements", badge: job.counts?.requirements || undefined },
-    { key: "cases", label: "Test cases" },
+    { key: "cases", label: "Test cases", badge: job.plan?.cases || undefined },
     { key: "flows", label: "Flows and runs" },
   ];
 
@@ -95,7 +96,7 @@ export default function JobPage() {
             <div className="space-y-4">
               <div className="card p-4">
                 <h3 className="mb-4 text-sm font-semibold">Steps</h3>
-                <StepTracker job={job} events={events} retrying={retry.isPending} onRetry={(s) => retry.mutate(s)} />
+                <StepTracker job={job} events={events} retrying={retry.isPending} onRetry={(s) => retry.mutate(s)} onReview={() => setTab("cases")} />
                 <ErrorNote error={retry.error} />
               </div>
               <Inputs job={job} />
@@ -109,12 +110,7 @@ export default function JobPage() {
           </div>
         )}
         {tab === "requirements" && <Requirements jobId={id} />}
-        {tab === "cases" && (
-          <Empty title="Test cases arrive in M3">
-            Step 3 will write the test plan here: review, edit, approve, compare versions and download as Excel or CSV.
-            {job.inputs?.some((i) => i.kind === "testcases") && " Your uploaded test cases are already read and will be compared with the AI plan."}
-          </Empty>
-        )}
+        {tab === "cases" && <JobTestCases job={job} />}
         {tab === "flows" && (
           <Empty title="Flows and runs arrive in M4 and M5">
             This tab will list the Maestro flows, run them on the iOS Simulator, Android emulator or Chrome, and show each step

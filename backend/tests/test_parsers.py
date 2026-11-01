@@ -85,7 +85,7 @@ def test_testcases_xlsx(tmp_path):
     assert parsed.rows == [{
         "id": "TC-1", "title": "Login works", "requirement": "Auth", "priority": "", "type": "",
         "preconditions": "", "steps": "Enter OTP", "expected": "Home opens", "test_data": "",
-        "platforms": "", "notes": "",
+        "platforms": "", "notes": "", "reason": "", "automation_path": "",
     }]
 
 

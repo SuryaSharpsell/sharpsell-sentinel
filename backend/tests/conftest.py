@@ -9,6 +9,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
 
 @pytest.fixture(autouse=True)
@@ -50,6 +51,10 @@ def fake_llm(prompt: str, user: str) -> str:
     if prompt == "s2_merge":
         data = json.loads(user)
         return json.dumps(data)
+    if prompt in ("s3_plan", "s3_uploaded"):
+        from app.agents import fake
+
+        return fake.respond(prompt, user)
     if prompt == "testcase_columns":
         return json.dumps({"mapping": {}})
     raise AssertionError(f"unexpected prompt {prompt}")
@@ -172,3 +177,20 @@ def wait_for(client, job_id: str, statuses=("done", "failed", "cancelled", "wait
             return job
         time.sleep(0.05)
     raise AssertionError(f"job did not finish: {job}")
+
+
+@pytest.fixture
+def client(monkeypatch):
+    from app.engine.steps import s1_ingest
+    from app.parsers.figma import FigmaClient
+
+    monkeypatch.setattr(s1_ingest, "FigmaClient", lambda token: FigmaClient(token, transport=figma_transport()))
+
+    class FakeResp:
+        status_code = 200
+
+    monkeypatch.setattr(s1_ingest.httpx, "get", lambda *a, **k: FakeResp())
+    from app.main import app
+
+    with TestClient(app) as c:
+        yield c
