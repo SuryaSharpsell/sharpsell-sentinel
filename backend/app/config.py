@@ -1,0 +1,84 @@
+"""Loads config.toml (falls back to config.example.toml) from the repo root."""
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from functools import lru_cache
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@dataclass
+class AppTarget:
+    key: str
+    label: str
+    path: str
+    environments: list[str]
+    ids: list[str]
+
+
+@dataclass
+class Settings:
+    port: int
+    app_repo_path: Path
+    data_dir: Path
+    anthropic_api_key_env: str
+    figma_token_env: str
+    models: dict[str, str]
+    apps: dict[str, AppTarget] = field(default_factory=dict)
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "testpilot.db"
+
+    def job_dir(self, job_id: str) -> Path:
+        d = self.data_dir / "jobs" / job_id
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    @property
+    def anthropic_api_key(self) -> str | None:
+        return os.environ.get(self.anthropic_api_key_env) or None
+
+    @property
+    def figma_token(self) -> str | None:
+        return os.environ.get(self.figma_token_env) or None
+
+
+def _resolve(p: str, base: Path) -> Path:
+    path = Path(os.path.expanduser(p))
+    return path if path.is_absolute() else (base / path).resolve()
+
+
+@lru_cache
+def get_settings() -> Settings:
+    explicit = os.environ.get("TESTPILOT_CONFIG")
+    candidates = [Path(explicit)] if explicit else [REPO_ROOT / "config.toml", REPO_ROOT / "config.example.toml"]
+    cfg_path = next((p for p in candidates if p.exists()), None)
+    raw = tomllib.loads(cfg_path.read_text()) if cfg_path else {}
+    base = cfg_path.parent if cfg_path else REPO_ROOT
+
+    data_dir = _resolve(os.environ.get("TESTPILOT_DATA_DIR") or raw.get("data_dir", "data"), base)
+    data_dir.mkdir(parents=True, exist_ok=True)
+
+    apps = {
+        key: AppTarget(
+            key=key,
+            label=a.get("label", key),
+            path=a.get("path", ""),
+            environments=list(a.get("environments", [])),
+            ids=list(a.get("ids", [])),
+        )
+        for key, a in raw.get("apps", {}).items()
+    }
+    return Settings(
+        port=int(raw.get("port", 7777)),
+        app_repo_path=_resolve(raw.get("app_repo_path", "../sharp-sell"), base),
+        data_dir=data_dir,
+        anthropic_api_key_env=raw.get("anthropic_api_key_env", "ANTHROPIC_API_KEY"),
+        figma_token_env=raw.get("figma_token_env", "FIGMA_TOKEN"),
+        models={"plan": "claude-opus-5-5", "write": "claude-sonnet-5-5", "fast": "claude-haiku-5-5", **raw.get("models", {})},
+        apps=apps,
+    )

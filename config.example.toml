@@ -1,0 +1,34 @@
+# Copy to config.toml and edit. config.toml is gitignored.
+
+# Port for `testpilot ui`. The server only listens on 127.0.0.1.
+port = 7777
+
+# Path to the sharp-sell app repo (relative to this file, or absolute).
+app_repo_path = "../sharp-sell"
+
+# Where jobs, uploads and the SQLite database are stored (gitignored).
+data_dir = "data"
+
+# Names of the environment variables that hold secrets. Never put keys in this file.
+anthropic_api_key_env = "ANTHROPIC_API_KEY"
+figma_token_env = "FIGMA_TOKEN"
+
+# Model per kind of work. Change here, never in code.
+[models]
+plan = "claude-opus-5-5"     # requirements, test plans
+write = "claude-sonnet-5-5"  # writing and fixing flows (M5)
+fast = "claude-haiku-5-5"    # column mapping, failure labels
+
+# The two apps under test. `ids` = app IDs / bundle IDs a build may have.
+# A build whose ID is not listed only gives a warning; add the ID here if it is correct.
+[apps.common]
+label = "Common app"
+path = "companies/sharpsell"
+environments = ["dev", "prod"]
+ids = ["com.sharpsell.sharpsellapp.dev", "com.sharpsell.sharpsellapp", "com.sharpsell.sharpsellappandroid", "com.sharpsell.sharpsell.dev"]
+
+[apps.standalone]
+label = "Standalone app"
+path = "companies/sharpsell-test"
+environments = ["uat", "prod"]
+ids = ["com.sharpsell.salesdemo"]

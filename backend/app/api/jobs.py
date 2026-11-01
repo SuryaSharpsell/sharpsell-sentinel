@@ -1,0 +1,334 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from pathlib import Path
+
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from sqlmodel import func, select
+
+from app.config import get_settings
+from app.db import session
+from app.db.models import Event, Input, Job, JobStep, LlmCall, PrdGap, Requirement, Screen
+from app.engine.pipeline import create_steps, pipeline
+from app.engine.steps import BY_KEY, STEP_KEYS, STEPS
+from app.events import event_to_dict
+
+router = APIRouter(prefix="/api")
+
+ALLOWED = {
+    "prd": {".pdf", ".docx", ".md", ".txt"},
+    "figma_png": {".png", ".jpg", ".jpeg"},
+    "testcases": {".xlsx", ".xlsm", ".csv"},
+    "apk": {".apk"},
+    "ios_app": {".zip", ".ipa"},
+}
+
+
+# ------------------------------------------------------------------ helpers
+def _safe_name(name: str) -> str:
+    name = Path(name or "file").name
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", name)[:120] or "file"
+
+
+async def _save_upload(job_id: str, kind: str, up: UploadFile) -> Input:
+    ext = Path(up.filename or "").suffix.lower()
+    if ext not in ALLOWED[kind]:
+        raise HTTPException(400, f"{up.filename}: expected {', '.join(sorted(ALLOWED[kind]))} for {kind}")
+    dest_dir = get_settings().job_dir(job_id) / "inputs" / kind
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    dest = dest_dir / _safe_name(up.filename or f"{kind}{ext}")
+    h = hashlib.sha256()
+    with dest.open("wb") as f:
+        while chunk := await up.read(1024 * 1024):
+            h.update(chunk)
+            f.write(chunk)
+    if dest.stat().st_size == 0:
+        raise HTTPException(400, f"{up.filename} is empty")
+    return Input(job_id=job_id, kind=kind, filename=up.filename, path=str(dest), sha256=h.hexdigest())
+
+
+def _feature_key(name: str) -> str:
+    words = re.findall(r"[A-Za-z0-9]+", name)
+    key = "".join(w[0] for w in words).upper() if len(words) > 1 else (words[0][:4].upper() if words else "FT")
+    return (key or "FT")[:6]
+
+
+def _steps_out(job_id: str) -> list[dict]:
+    with session() as s:
+        rows = s.exec(select(JobStep).where(JobStep.job_id == job_id).order_by(JobStep.order)).all()
+    out = []
+    for r in rows:
+        d = BY_KEY[r.step_key]
+        out.append({
+            "key": r.step_key, "label": d.label, "milestone": d.milestone, "built": d.run is not None,
+            "order": r.order, "status": r.status, "summary": r.summary, "error": r.error,
+            "started_at": r.started_at.isoformat() if r.started_at else None,
+            "ended_at": r.ended_at.isoformat() if r.ended_at else None,
+        })
+    return out
+
+
+def _job_out(job: Job, with_details: bool = False) -> dict:
+    d = {
+        "id": job.id, "name": job.name, "feature_key": job.feature_key, "app": job.app,
+        "environment": job.environment, "dry_run": job.dry_run, "status": job.status,
+        "current_step": job.current_step,
+        "current_step_label": BY_KEY[job.current_step].label if job.current_step in BY_KEY else None,
+        "created_at": job.created_at.isoformat(), "updated_at": job.updated_at.isoformat(),
+        "running": pipeline.is_running(job.id),
+    }
+    if with_details:
+        with session() as s:
+            inputs = s.exec(select(Input).where(Input.job_id == job.id)).all()
+            n_req = s.exec(select(func.count()).select_from(Requirement).where(Requirement.job_id == job.id)).one()
+            n_gaps = s.exec(select(func.count()).select_from(PrdGap).where(PrdGap.job_id == job.id, PrdGap.status == "open")).one()
+            n_screens = s.exec(select(func.count()).select_from(Screen).where(Screen.job_id == job.id)).one()
+            calls = s.exec(select(LlmCall).where(LlmCall.job_id == job.id)).all()
+        d["steps"] = _steps_out(job.id)
+        d["inputs"] = [
+            {"id": i.id, "kind": i.kind, "filename": i.filename, "url": i.url} for i in inputs
+        ]
+        d["counts"] = {"requirements": n_req, "open_gaps": n_gaps, "screens": n_screens}
+        d["ai_usage"] = {
+            "calls": len(calls),
+            "input_tokens": sum(c.input_tokens for c in calls),
+            "output_tokens": sum(c.output_tokens for c in calls),
+        }
+    return d
+
+
+def _get_job(job_id: str) -> Job:
+    with session() as s:
+        job = s.get(Job, job_id)
+    if not job:
+        raise HTTPException(404, "Job not found")
+    return job
+
+
+# ------------------------------------------------------------------ meta
+@router.get("/meta")
+def meta():
+    s = get_settings()
+    return {
+        "apps": [{"key": a.key, "label": a.label, "environments": a.environments} for a in s.apps.values()],
+        "steps": [{"key": st.key, "label": st.label, "milestone": st.milestone, "built": st.run is not None} for st in STEPS],
+        "checks": {
+            "anthropic_key": bool(s.anthropic_api_key),
+            "figma_token": bool(s.figma_token),
+            "app_repo": s.app_repo_path.exists(),
+            "app_repo_path": str(s.app_repo_path),
+        },
+        "models": s.models,
+    }
+
+
+# ------------------------------------------------------------------ jobs
+@router.post("/jobs")
+async def create_job(
+    name: str = Form(...),
+    app: str = Form(...),
+    environment: str = Form(...),
+    feature_key: str = Form(""),
+    dry_run: bool = Form(False),
+    figma_links: str = Form(""),
+    web_url: str = Form(""),
+    prd: UploadFile | None = File(None),
+    figma_pngs: list[UploadFile] = File(default_factory=list),
+    testcases: UploadFile | None = File(None),
+    apk: UploadFile | None = File(None),
+    ios_app: UploadFile | None = File(None),
+):
+    settings = get_settings()
+    name = name.strip()
+    if not name:
+        raise HTTPException(400, "Job name is required")
+    if app not in settings.apps and app != "both":
+        raise HTTPException(400, f"Unknown app '{app}'")
+    environment = environment.strip().lower()
+    if environment == "prod":
+        raise HTTPException(400, "Runs against prod are blocked in v1. Use dev or UAT.")
+    feature_key = (feature_key.strip().upper() or _feature_key(name))
+    if not re.fullmatch(r"[A-Z][A-Z0-9]{0,7}", feature_key):
+        raise HTTPException(400, "Feature key must be 1-8 letters/digits starting with a letter, e.g. CW")
+
+    links = [l.strip() for l in re.split(r"[\s,]+", figma_links) if l.strip()]
+    pngs = [p for p in figma_pngs if p and p.filename]
+    web_url = web_url.strip()
+    if web_url and not re.match(r"^https?://", web_url):
+        raise HTTPException(400, "Web URL must start with http:// or https://")
+    if not dry_run:
+        if not prd or not prd.filename:
+            raise HTTPException(400, "Upload the PRD")
+        if not links and not pngs:
+            raise HTTPException(400, "Add a Figma link or upload Figma PNG exports")
+        if not ((apk and apk.filename) or (ios_app and ios_app.filename) or web_url):
+            raise HTTPException(400, "Add at least one build (APK, iOS .app zip) or a web URL")
+        if links:
+            from app.parsers.figma import FigmaError, merge_refs
+
+            try:
+                merge_refs(links)
+            except FigmaError as e:
+                raise HTTPException(400, str(e)) from e
+
+    job = Job(name=name, feature_key=feature_key, app=app, environment=environment, dry_run=dry_run)
+    inputs: list[Input] = []
+    try:
+        if prd and prd.filename:
+            inputs.append(await _save_upload(job.id, "prd", prd))
+        for p in pngs:
+            inputs.append(await _save_upload(job.id, "figma_png", p))
+        if testcases and testcases.filename:
+            inputs.append(await _save_upload(job.id, "testcases", testcases))
+        if apk and apk.filename:
+            inputs.append(await _save_upload(job.id, "apk", apk))
+        if ios_app and ios_app.filename:
+            inputs.append(await _save_upload(job.id, "ios_app", ios_app))
+    except HTTPException:
+        import shutil
+
+        shutil.rmtree(settings.job_dir(job.id), ignore_errors=True)
+        raise
+    for l in links:
+        inputs.append(Input(job_id=job.id, kind="figma_link", url=l))
+    if web_url:
+        inputs.append(Input(job_id=job.id, kind="web_url", url=web_url))
+
+    with session() as s:
+        s.add(job)
+        s.commit()
+        for i in inputs:
+            s.add(i)
+        s.commit()
+    create_steps(job.id)
+    pipeline.start(job.id)
+    return _job_out(_get_job(job.id), with_details=True)
+
+
+@router.get("/jobs")
+def list_jobs():
+    with session() as s:
+        jobs = s.exec(select(Job).order_by(Job.created_at.desc())).all()
+    return [_job_out(j) for j in jobs]
+
+
+@router.get("/jobs/{job_id}")
+def get_job(job_id: str):
+    return _job_out(_get_job(job_id), with_details=True)
+
+
+@router.post("/jobs/{job_id}/cancel")
+async def cancel_job(job_id: str):
+    _get_job(job_id)
+    if not pipeline.cancel(job_id):
+        raise HTTPException(409, "Job is not running")
+    return {"ok": True}
+
+
+@router.post("/jobs/{job_id}/steps/{step_key}/retry")
+async def retry_step(job_id: str, step_key: str):
+    _get_job(job_id)
+    if step_key not in STEP_KEYS:
+        raise HTTPException(404, "Unknown step")
+    if pipeline.is_running(job_id):
+        raise HTTPException(409, "Job is running. Cancel it first.")
+    pipeline.start(job_id, from_step=step_key)
+    return {"ok": True}
+
+
+@router.get("/jobs/{job_id}/events")
+def list_events(job_id: str, after: int = 0, limit: int = 2000):
+    _get_job(job_id)
+    with session() as s:
+        rows = s.exec(
+            select(Event).where(Event.job_id == job_id, Event.id > after).order_by(Event.id).limit(limit)
+        ).all()
+    return [event_to_dict(e) for e in rows]
+
+
+# ------------------------------------------------------------------ step 2 outputs
+@router.get("/jobs/{job_id}/requirements")
+def list_requirements(job_id: str):
+    _get_job(job_id)
+    with session() as s:
+        rows = s.exec(select(Requirement).where(Requirement.job_id == job_id).order_by(Requirement.id)).all()
+    return [
+        {
+            "id": r.id, "req_id": r.req_id, "title": r.title, "text": r.text,
+            "acceptance_criteria": json.loads(r.acceptance_criteria_json), "source_ref": r.source_ref,
+            "screens": json.loads(r.screens_json or "[]"),
+        }
+        for r in rows
+    ]
+
+
+@router.get("/jobs/{job_id}/gaps")
+def list_gaps(job_id: str):
+    _get_job(job_id)
+    order = {"high": 0, "medium": 1, "low": 2}
+    with session() as s:
+        rows = s.exec(select(PrdGap).where(PrdGap.job_id == job_id)).all()
+    rows = sorted(rows, key=lambda g: (g.status != "open", order.get(g.severity, 3), g.id))
+    return [g.model_dump() for g in rows]
+
+
+@router.patch("/gaps/{gap_id}")
+def update_gap(gap_id: int, body: dict):
+    with session() as s:
+        g = s.get(PrdGap, gap_id)
+        if not g:
+            raise HTTPException(404, "Gap not found")
+        if "answer" in body:
+            g.answer = (body.get("answer") or "").strip() or None
+            g.status = "answered" if g.answer else "open"
+        if body.get("status") in ("open", "answered", "ignored"):
+            g.status = body["status"]
+        s.add(g)
+        s.commit()
+        s.refresh(g)
+        out = g.model_dump()
+    from app.events import bus
+
+    bus.emit(out["job_id"], "gaps.updated", f"Gap {gap_id} {out['status']}", data={"gap_id": gap_id})
+    return out
+
+
+@router.get("/jobs/{job_id}/screens")
+def list_screens(job_id: str):
+    _get_job(job_id)
+    with session() as s:
+        rows = s.exec(select(Screen).where(Screen.job_id == job_id).order_by(Screen.id)).all()
+    return [
+        {"id": r.id, "name": r.name, "page": r.notes, "figma_node_id": r.figma_node_id,
+         "has_image": bool(r.figma_png_path), "texts": json.loads(r.text_json or "[]")}
+        for r in rows
+    ]
+
+
+@router.get("/screens/{screen_id}/image")
+def screen_image(screen_id: int):
+    with session() as s:
+        r = s.get(Screen, screen_id)
+    if not r or not r.figma_png_path or not Path(r.figma_png_path).exists():
+        raise HTTPException(404, "No image")
+    return FileResponse(r.figma_png_path)
+
+
+@router.get("/jobs/{job_id}/prd.md")
+def prd_markdown(job_id: str):
+    p = get_settings().job_dir(_get_job(job_id).id) / "artifacts" / "prd.md"
+    if not p.exists():
+        raise HTTPException(404, "PRD not read yet")
+    return FileResponse(p, media_type="text/markdown; charset=utf-8")
+
+
+@router.get("/inputs/{input_id}/download")
+def download_input(input_id: int):
+    with session() as s:
+        i = s.get(Input, input_id)
+    if not i or not i.path or not Path(i.path).exists():
+        raise HTTPException(404, "No file")
+    return FileResponse(i.path, filename=i.filename or Path(i.path).name)

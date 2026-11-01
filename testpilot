@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Test Pilot launcher. Usage: ./testpilot ui
+# First run installs Python deps (uv) and builds the frontend (npm) if needed.
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+
+if ! command -v uv >/dev/null; then
+  echo "uv is not installed. Install it: curl -LsSf https://astral.sh/uv/install.sh | sh" >&2
+  exit 1
+fi
+
+if [ "${1:-}" = "ui" ] && [ ! -f "$ROOT/frontend/dist/index.html" ]; then
+  echo "Building the frontend (first run)..."
+  (cd "$ROOT/frontend" && npm install --no-audit --no-fund && npm run build)
+fi
+
+exec uv run --project "$ROOT/backend" --python 3.12 testpilot "$@"

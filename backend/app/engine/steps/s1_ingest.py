@@ -1,0 +1,170 @@
+"""Step 1: read every input and save normalized artifacts.
+
+PRD -> artifacts/prd.md · Figma -> screens table + artifacts/figma/*.png · test cases -> artifacts/testcases_uploaded.json
+builds -> artifacts/builds.json (detected app IDs) · web URL -> reachability check
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+import httpx
+from sqlmodel import delete
+
+from app.db import session
+from app.db.models import Screen
+from app.engine.context import StepContext, StepError, StepResult
+from app.parsers import builds as builds_parser
+from app.parsers.figma import FigmaClient, FigmaError, merge_refs
+from app.parsers.prd import PrdParseError, prd_to_markdown, split_sections
+from app.parsers.testcases import STANDARD, TestCaseParseError, parse_testcases
+
+
+async def run(ctx: StepContext) -> StepResult:
+    return await asyncio.to_thread(_run, ctx)
+
+
+def _run(ctx: StepContext) -> StepResult:
+    art = ctx.artifacts_dir()
+    summary: list[str] = []
+
+    # ---- PRD -------------------------------------------------------------
+    prds = ctx.inputs("prd")
+    if not prds:
+        raise StepError("No PRD uploaded")
+    ctx.log(f"Reading PRD: {prds[0].filename}")
+    try:
+        md = prd_to_markdown(Path(prds[0].path))
+    except PrdParseError as e:
+        raise StepError(str(e)) from e
+    (art / "prd.md").write_text(md)
+    pages = md.count("<!-- page ")
+    sections = split_sections(md)
+    ctx.log(f"PRD read: {pages} page(s), {len(sections)} section(s), {len(md):,} characters", data={"artifact": "prd.md"})
+    summary.append(f"PRD {pages} page{'s' if pages != 1 else ''}")
+    ctx.check_cancel()
+
+    # ---- Figma -----------------------------------------------------------
+    with session() as s:
+        s.exec(delete(Screen).where(Screen.job_id == ctx.job_id))
+        s.commit()
+    links = [i.url for i in ctx.inputs("figma_link") if i.url]
+    pngs = ctx.inputs("figma_png")
+    if not links and not pngs:
+        raise StepError("No Figma link or Figma PNGs given")
+    n_frames = 0
+    if links:
+        token = ctx.settings.figma_token
+        if not token:
+            raise StepError(
+                f"No Figma token. Set the {ctx.settings.figma_token_env} environment variable "
+                "(Figma > Settings > Personal access tokens, read-only scope) and click Retry. "
+                "Or upload PNG exports of the frames instead."
+            )
+        try:
+            ref = merge_refs(links)
+            ctx.log(f"Reading Figma file {ref.file_key}" + (f" ({len(ref.node_ids)} selected node(s))" if ref.node_ids else " (whole file)"))
+            file_name, frames = FigmaClient(token).read(ref, ctx.artifacts_dir("figma"), warn=ctx.warn)
+        except FigmaError as e:
+            raise StepError(str(e)) from e
+        except httpx.HTTPError as e:
+            raise StepError(f"Could not reach Figma: {e}") from e
+        with session() as s:
+            for f in frames:
+                s.add(Screen(
+                    job_id=ctx.job_id, name=f.name, figma_node_id=f.node_id,
+                    figma_png_path=str(f.png_path) if f.png_path else None,
+                    text_json=json.dumps(f.texts), notes=f.page or None,
+                ))
+            s.commit()
+        (art / "figma.json").write_text(json.dumps(
+            {"file": file_name, "frames": [{"id": f.node_id, "name": f.name, "page": f.page, "texts": f.texts} for f in frames]},
+            indent=2,
+        ))
+        n_frames += len(frames)
+        ctx.log(f"Figma “{file_name}”: {len(frames)} frame(s), {sum(1 for f in frames if f.png_path)} image(s) saved")
+    if pngs:
+        with session() as s:
+            for p in pngs:
+                s.add(Screen(job_id=ctx.job_id, name=Path(p.filename or p.path).stem, figma_png_path=p.path))
+            s.commit()
+        n_frames += len(pngs)
+        ctx.log(f"Figma PNG exports: {len(pngs)} image(s)")
+    summary.append(f"{n_frames} Figma frame{'s' if n_frames != 1 else ''}")
+    ctx.check_cancel()
+
+    # ---- Test cases (optional) -------------------------------------------
+    tcs = ctx.inputs("testcases")
+    if tcs:
+        ctx.log(f"Reading test cases: {tcs[0].filename}")
+        try:
+            parsed = parse_testcases(Path(tcs[0].path), ai_mapper=_ai_mapper(ctx))
+        except TestCaseParseError as e:
+            raise StepError(str(e)) from e
+        (art / "testcases_uploaded.json").write_text(json.dumps(
+            {"columns": STANDARD, "mapping": parsed.mapping, "sheet": parsed.sheet, "rows": parsed.rows}, indent=2
+        ))
+        mapped = ", ".join(f"{h} → {s}" for h, s in parsed.mapping.items() if s)
+        ctx.log(f"Test cases: {len(parsed.rows)} row(s). Columns: {mapped}", data={"mapping": parsed.mapping})
+        if parsed.unmapped:
+            ctx.warn(f"Columns kept as notes: {', '.join(parsed.unmapped)}")
+        summary.append(f"{len(parsed.rows)} uploaded test case{'s' if len(parsed.rows) != 1 else ''}")
+
+    # ---- Builds ------------------------------------------------------------
+    job = ctx.job
+    allowed = set()
+    for key in (["common", "standalone"] if job.app == "both" else [job.app]):
+        if key in ctx.settings.apps:
+            allowed.update(ctx.settings.apps[key].ids)
+    builds: list[dict] = []
+    for inp in ctx.inputs("apk") + ctx.inputs("ios_app"):
+        try:
+            if inp.kind == "apk":
+                info = builds_parser.read_apk(Path(inp.path))
+            else:
+                info = builds_parser.read_ios_app(Path(inp.path), ctx.artifacts_dir("ios_app"))
+        except builds_parser.BuildError as e:
+            raise StepError(str(e)) from e
+        label = "Android" if info.platform == "android" else "iOS"
+        if info.note:
+            ctx.warn(f"{label} build {inp.filename}: {info.note}")
+        if info.app_id:
+            ok = not allowed or info.app_id in allowed
+            msg = f"{label} build {inp.filename}: app ID {info.app_id}" + (f", version {info.version}" if info.version else "")
+            if ok:
+                ctx.log(msg)
+            else:
+                ctx.warn(msg + f" is not in config.toml for this app ({', '.join(sorted(allowed))}). Add it if it is correct.")
+        builds.append({"platform": info.platform, "file": inp.filename, "app_id": info.app_id, "version": info.version, "note": info.note})
+    for inp in ctx.inputs("web_url"):
+        try:
+            r = httpx.get(inp.url, timeout=10, follow_redirects=True)
+            ctx.log(f"Web URL {inp.url}: reachable (HTTP {r.status_code})")
+        except httpx.HTTPError as e:
+            ctx.warn(f"Web URL {inp.url} is not reachable from this Mac right now ({type(e).__name__}). Runs on web will fail until it is.")
+        builds.append({"platform": "web", "url": inp.url})
+    (art / "builds.json").write_text(json.dumps(builds, indent=2))
+    if builds:
+        summary.append(f"{len(builds)} build{'s' if len(builds) != 1 else ''}")
+
+    return StepResult("done", " · ".join(summary))
+
+
+def _ai_mapper(ctx: StepContext):
+    if not ctx.settings.anthropic_api_key:
+        return None
+
+    def mapper(headers: list[str], samples: list[list[str]]) -> dict[str, str]:
+        from app.agents.claude import ask_json
+        from app.agents.schemas import ColumnMapping
+
+        ctx.log("Asking the AI to match unfamiliar test case columns")
+        user = "Headers:\n" + json.dumps(headers) + "\n\nSample rows:\n" + json.dumps(samples)
+        out = ask_json(
+            job_id=ctx.job_id, step_key=ctx.step_key, model_kind="fast", prompt="testcase_columns",
+            user=user, schema=ColumnMapping, max_tokens=2000,
+        )
+        return out.mapping
+
+    return mapper

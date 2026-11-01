@@ -1,0 +1,174 @@
+from __future__ import annotations
+
+import io
+import json
+import plistlib
+import time
+import zipfile
+from pathlib import Path
+
+import httpx
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("TESTPILOT_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setenv("FIGMA_TOKEN", "figma-test")
+    from app import config, db
+    from app.agents import claude
+    from app.engine.steps import stubs
+
+    config.get_settings.cache_clear()
+    db.reset_engine()
+    monkeypatch.setattr(stubs, "DRY_RUN_DELAY", 0.01)
+    claude.set_fake_responder(fake_llm)
+    yield
+    claude.set_fake_responder(None)
+    db.reset_engine()
+    config.get_settings.cache_clear()
+
+
+def fake_llm(prompt: str, user: str) -> str:
+    if prompt == "s2_requirements":
+        if "Recipient" in user:
+            return "```json\n" + json.dumps({
+                "requirements": [
+                    {"title": "Search recipients", "text": "User can search recipients by name.",
+                     "acceptance_criteria": ["Typing a name filters the list", "No match shows the empty state"],
+                     "source_ref": "p.1 § Recipient selection", "screens": ["Select recipient"]},
+                    {"title": "Opted-out recipients", "text": "Opted-out recipients cannot be selected.",
+                     "acceptance_criteria": ["Opted-out recipient shows a notice"], "source_ref": "p.1 § Recipient selection"},
+                ],
+                "gaps": [{"question": "What is the maximum search length?", "why": "Needed for boundary tests",
+                          "severity": "high", "source_ref": "p.1"}],
+            }) + "\n```"
+        return json.dumps({"requirements": [
+            {"title": "Choose template", "text": "User picks a template.", "acceptance_criteria": ["Template preview opens"],
+             "source_ref": "p.2 § Templates"}], "gaps": []})
+    if prompt == "s2_merge":
+        data = json.loads(user)
+        return json.dumps(data)
+    if prompt == "testcase_columns":
+        return json.dumps({"mapping": {}})
+    raise AssertionError(f"unexpected prompt {prompt}")
+
+
+# ------------------------------------------------------------------ sample files
+@pytest.fixture
+def sample_pdf(tmp_path) -> Path:
+    import pymupdf as fitz
+
+    doc = fitz.open()
+    p1 = doc.new_page()
+    p1.insert_text((72, 72), "CommWiz Share PRD", fontsize=22)
+    p1.insert_text((72, 120), "Recipient selection", fontsize=16)
+    y = 150
+    for line in [
+        "Users open the share sheet from Poster of the Day and pick a recipient.",
+        "Users can search recipients by name. Recent recipients are listed first.",
+        "Opted-out recipients cannot be selected and show a notice explaining why.",
+        "The list shows up to 50 recipients and loads more on scroll.",
+    ]:
+        p1.insert_text((72, y), line, fontsize=11)
+        y += 18
+    p2 = doc.new_page()
+    p2.insert_text((72, 72), "Templates", fontsize=16)
+    y = 100
+    for line in [
+        "After choosing a recipient the user picks a message template.",
+        "The template preview shows the poster and the message text before sending.",
+    ]:
+        p2.insert_text((72, y), line, fontsize=11)
+        y += 18
+    path = tmp_path / "prd.pdf"
+    doc.save(path)
+    return path
+
+
+@pytest.fixture
+def sample_docx(tmp_path) -> Path:
+    import docx
+
+    d = docx.Document()
+    d.add_heading("Recipient selection", level=1)
+    d.add_paragraph("Users can search recipients by name. " * 5)
+    d.add_paragraph("Recent recipients first", style="List Bullet")
+    t = d.add_table(rows=2, cols=2)
+    t.cell(0, 0).text, t.cell(0, 1).text = "Field", "Rule"
+    t.cell(1, 0).text, t.cell(1, 1).text = "Name", "Max 40 characters"
+    path = tmp_path / "prd.docx"
+    d.save(path)
+    return path
+
+
+@pytest.fixture
+def sample_csv(tmp_path) -> Path:
+    path = tmp_path / "cases.csv"
+    path.write_text(
+        "TC No,Test Scenario,Pre-condition,Test Steps,Expected Result,Remarks\n"
+        "1,Search recipient,Logged in,Type a name,List filters,\n"
+        "2,Opted out,Logged in,Tap opted-out recipient,Notice shown,flaky on web\n"
+    )
+    return path
+
+
+@pytest.fixture
+def ios_app_zip(tmp_path) -> Path:
+    path = tmp_path / "Runner.app.zip"
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("Runner.app/Info.plist", plistlib.dumps({
+            "CFBundleIdentifier": "com.sharpsell.sharpsellapp.dev",
+            "CFBundleShortVersionString": "5.2.0",
+            "CFBundleSupportedPlatforms": ["iPhoneSimulator"],
+        }))
+        z.writestr("Runner.app/Runner", b"\x00")
+    return path
+
+
+PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
+    "1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082"
+)
+
+
+def figma_transport() -> httpx.MockTransport:
+    def text(chars):
+        return {"id": f"t{abs(hash(chars)) % 999}", "type": "TEXT", "characters": chars}
+
+    frame1 = {"id": "1:2", "name": "Select recipient", "type": "FRAME",
+              "children": [text("Select recipient"), text("Search"), {"id": "g", "type": "GROUP", "children": [text("Recent")]}]}
+    frame2 = {"id": "1:3", "name": "Choose template", "type": "FRAME", "children": [text("Choose template")]}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        url = str(req.url)
+        if req.url.host == "img.example":
+            assert "X-Figma-Token" not in req.headers
+            return httpx.Response(200, content=PNG)
+        assert req.headers.get("X-Figma-Token") == "figma-test"
+        if req.url.path == "/v1/files/KEY123":
+            return httpx.Response(200, json={"name": "CommWiz", "document": {"type": "DOCUMENT", "children": [
+                {"id": "0:1", "name": "Share flow", "type": "CANVAS", "children": [
+                    {"id": "1:2", "name": "Select recipient", "type": "FRAME"},
+                    {"id": "1:3", "name": "Choose template", "type": "FRAME"}]}]}})
+        if req.url.path == "/v1/files/KEY123/nodes":
+            ids = req.url.params["ids"].split(",")
+            nodes = {"1:2": frame1, "1:3": frame2}
+            return httpx.Response(200, json={"name": "CommWiz", "nodes": {i: {"document": nodes[i]} for i in ids}})
+        if req.url.path == "/v1/images/KEY123":
+            ids = req.url.params["ids"].split(",")
+            return httpx.Response(200, json={"images": {i: f"https://img.example/{i}.png" for i in ids}})
+        return httpx.Response(404, json={"err": url})
+
+    return httpx.MockTransport(handler)
+
+
+def wait_for(client, job_id: str, statuses=("done", "failed", "cancelled", "waiting"), timeout=20) -> dict:
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        job = client.get(f"/api/jobs/{job_id}").json()
+        if job["status"] in statuses and not job["running"]:
+            return job
+        time.sleep(0.05)
+    raise AssertionError(f"job did not finish: {job}")
