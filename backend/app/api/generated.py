@@ -13,7 +13,7 @@ from app import versions
 from app.api.jobs import _get_job
 from app.config import get_settings
 from app.db import session
-from app.db.models import Flow, IdContract, Job, Run
+from app.db.models import Flow, IdContract, Job, JobStep, Run
 from app.engine.pipeline import pipeline
 from app.maestro.workspace import flow_cases, save_selection, selected_tc_ids, suite_root
 
@@ -117,7 +117,9 @@ async def set_selection(job_id: str, body: dict):
             raise HTTPException(400, "Pick at least one case")
         if versions.get_version(job_id, "approved") is None:
             raise HTTPException(400, "Approve the test plan first; steps 5-7 then write flows for this pick")
-        pipeline.start(job_id, from_step="s6_write_flows")
+        with session() as ss:  # jobs from before M5 have step 5 "skipped": start there so the ID contract exists
+            s5 = ss.exec(select(JobStep).where(JobStep.job_id == job_id, JobStep.step_key == "s5_ids")).first()
+        pipeline.start(job_id, from_step="s6_write_flows" if s5 and s5.status == "done" else "s5_ids")
         started = True
     return {"tc_ids": keep, "started": started}
 

@@ -145,10 +145,20 @@ def test_steps_5_to_9_write_verify_fix_and_commit_flows(client, sample_pdf, monk
     client.post(f"/api/jobs/{job_id}/steps/s7_verify/retry")
     job = wait_for(client, job_id)
     assert job["status"] == "done"
+    from app.db import session
+    from app.db.models import JobStep
+    from sqlmodel import select
+
+    with session() as ss:  # like a job from before M5: step 5 was skipped
+        st = ss.exec(select(JobStep).where(JobStep.job_id == job_id, JobStep.step_key == "s5_ids")).one()
+        st.status = "skipped"
+        ss.add(st)
+        ss.commit()
     r = client.put(f"/api/jobs/{job_id}/generated/selection", json={"tc_ids": pick[:1], "write": True})
     assert r.json() == {"tc_ids": pick[:1], "started": True}
     job = wait_for(client, job_id)
     assert job["status"] == "done" and len(client.get(f"/api/jobs/{job_id}/generated").json()["flows"]) == 1
+    assert next(s for s in job["steps"] if s["key"] == "s5_ids")["status"] == "done"
 
 
 def test_step_7_blocks_missing_ids_and_labels_flows_that_keep_failing(client, sample_pdf, monkeypatch):
