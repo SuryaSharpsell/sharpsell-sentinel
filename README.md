@@ -29,9 +29,10 @@ node --version                                       # Node 18+ (only needed if 
 # 2. Config
 cp config.example.toml config.toml                   # edit app_repo_path if sharp-sell isn't next to this folder
 
-# 3. Secrets (add to ~/.zshrc so they survive restarts)
-export ANTHROPIC_API_KEY=sk-ant-...                  # needed for step 2
+# 3. Secrets: either export them (e.g. in ~/.zshrc) ...
+export ANTHROPIC_API_KEY=sk-ant-...                  # needed for steps 2 and 3
 export FIGMA_TOKEN=figd_...                          # Figma > Settings > Security > Personal access tokens (read-only)
+# ... or put the same KEY=value lines in .env next to this README (gitignored; ./testpilot loads it)
 ```
 
 Optional: install Android command-line tools so `apkanalyzer` can read APK app IDs (without it you only get a warning).
@@ -89,7 +90,7 @@ cd frontend && npm run build                              # rebuild frontend/dis
 
 ## Security
 
-- Listens on 127.0.0.1 only. Keys come from environment variables, never files.
+- Listens on 127.0.0.1 only. Keys come from environment variables or the gitignored `.env`, never from files in git.
 - `prod` is blocked as an environment.
 - Uploads and results stay in `data/` on this Mac.
 - Get infosec approval for the AI provider setup before uploading client PRDs.

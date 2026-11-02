@@ -4,6 +4,14 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 
+# Local secrets (gitignored): KEY=value lines in .env. Variables already set in the shell win.
+if [ -f "$ROOT/.env" ]; then
+  while IFS='=' read -r key value; do
+    case "$key" in ''|\#*) continue ;; esac
+    [ -z "${!key:-}" ] && export "$key=$value"
+  done < "$ROOT/.env"
+fi
+
 if ! command -v uv >/dev/null; then
   echo "uv is not installed. Install it: curl -LsSf https://astral.sh/uv/install.sh | sh" >&2
   exit 1
