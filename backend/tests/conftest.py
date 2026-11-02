@@ -50,8 +50,7 @@ def fake_llm(prompt: str, user: str) -> str:
             {"title": "Choose template", "text": "User picks a template.", "acceptance_criteria": ["Template preview opens"],
              "source_ref": "p.2 § Templates"}], "gaps": []})
     if prompt == "s2_merge":
-        data = json.loads(user)
-        return json.dumps(data)
+        return json.dumps({"requirement_groups": [], "gap_groups": [], "drop_gaps": []})
     if prompt in ("s3_plan", "s3_uploaded"):
         from app.agents import fake
 

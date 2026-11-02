@@ -38,6 +38,13 @@ class RequirementsOut(BaseModel):
     gaps: list[GapItem] = Field(default_factory=list)
 
 
+class MergePlan(BaseModel):
+    """Step 2 merge: only the duplicate groups (1-based numbers); code merges the text, so the reply stays small."""
+    requirement_groups: list[list[int]] = Field(default_factory=list)
+    gap_groups: list[list[int]] = Field(default_factory=list)
+    drop_gaps: list[int] = Field(default_factory=list)
+
+
 # ------------------------------------------------------------------ step 3
 CaseType = Literal["auto_e2e", "auto_lower", "auto_stubbed", "manual_assisted", "manual_exploratory"]
 

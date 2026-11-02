@@ -15,7 +15,7 @@ def respond(prompt: str, user: str) -> str:
     if prompt == "s2_requirements":
         return json.dumps(_requirements(user))
     if prompt == "s2_merge":
-        return user
+        return json.dumps({"requirement_groups": [], "gap_groups": [], "drop_gaps": []})
     if prompt == "s3_plan":
         return json.dumps(_plan(user))
     if prompt == "s3_uploaded":

@@ -158,3 +158,47 @@ def test_notion_link_without_token_fails_clearly(client, monkeypatch):
                                          "prd_links": "https://example.com/page", "web_url": "https://x.example",
                                          "figma_links": "https://www.figma.com/file/KEY123/x"})
     assert bad.status_code == 400 and "Notion" in bad.json()["detail"]
+
+
+def test_merge_plan_combines_duplicates_in_code():
+    from app.agents.schemas import GapItem, MergePlan, ReqItem, RequirementsOut
+    from app.engine.steps.s2_requirements import apply_merge, merge_input
+
+    r = lambda t, ref, ac: ReqItem(title=t, text=f"{t} text", acceptance_criteria=ac, source_ref=ref)  # noqa: E731
+    g = lambda q, sev="medium": GapItem(question=q, severity=sev)  # noqa: E731
+    c = RequirementsOut(
+        requirements=[r("Search", "p.1", ["a", "b"]), r("Opt out", "p.2", ["c"]), r("Search by name", "p.9", ["b", "d"]),
+                      r("Template", "p.3", ["e"])],
+        gaps=[g("Max length?"), g("Offline?"), g("Maximum search length?", "high"), g("Sort order?")],
+    )
+    text = merge_input(c)
+    assert "R3 [p.9] Search by name" in text and "G4 Sort order?" in text
+    # AI lists the clearest first (R3), plus junk: a repeated index and an out-of-range number
+    out = apply_merge(c, MergePlan(requirement_groups=[[3, 1], [1, 2], [7, 8]], gap_groups=[[1, 3]], drop_gaps=[2, 99]))
+    assert [x.title for x in out.requirements] == ["Search by name", "Opt out", "Template"]
+    assert out.requirements[0].acceptance_criteria == ["b", "d", "a"] and out.requirements[0].source_ref == "p.9, p.1"
+    assert [x.question for x in out.gaps] == ["Max length?", "Sort order?"] and out.gaps[0].severity == "high"
+
+
+def test_retry_reuses_prd_parts_that_did_not_change(client, sample_pdf, monkeypatch):
+    from app.agents import claude
+    from app.engine.steps import s2_requirements
+    from tests.conftest import fake_llm
+
+    monkeypatch.setattr(s2_requirements, "chunk_sections", lambda secs, max_chars=14000: [[s] for s in secs])  # 1 part per section
+    calls = []
+    claude.set_fake_responder(lambda p, u: (calls.append(p), fake_llm(p, u))[1])
+    with sample_pdf.open("rb") as f:
+        r = client.post("/api/jobs", data={"name": "Cache", "feature_key": "CA", "app": "common", "environment": "dev",
+                                           "figma_links": "https://www.figma.com/design/KEY123/x", "web_url": "https://dev.example.com"},
+                        files={"prd": ("prd.pdf", f, "application/pdf")})
+    job_id = r.json()["id"]
+    wait_for(client, job_id)
+    first = calls.count("s2_requirements")
+    assert first >= 2 and calls.count("s2_merge") == 1
+    calls.clear()
+    client.post(f"/api/jobs/{job_id}/steps/s2_requirements/retry")
+    wait_for(client, job_id)
+    assert calls.count("s2_requirements") == 0 and calls.count("s2_merge") == 1
+    events = client.get(f"/api/jobs/{job_id}/events").json()
+    assert any("reused from the last run" in e["message"] for e in events)
