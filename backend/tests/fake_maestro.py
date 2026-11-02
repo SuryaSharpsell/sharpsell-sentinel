@@ -1,6 +1,7 @@
 """Stands in for the `maestro` CLI in tests. Writes what the real one writes for a run: maestro.log lines as
 it goes, evidence/<flow>/commands.json, the report file and `[Passed]/[Failed] name (Ns)` lines on stdout.
-A flow whose file name contains "fail" fails at its second step. FAKE_MAESTRO_SLEEP slows each step."""
+A flow whose file name contains "fail" fails at its second step. FAKE_MAESTRO_SLEEP slows each step.
+FAKE_MAESTRO_DRIVER_DIES=N: the device driver dies before any step on the first N runs (counted in that env's file)."""
 import json
 import os
 import re
@@ -51,6 +52,20 @@ debug.mkdir(parents=True, exist_ok=True)
 (debug / "args.json").write_text(json.dumps({"argv": args, "env": env, "opts": opts, "cwd": os.getcwd()}))
 log = (debug / "maestro.log").open("a")
 pause = float(os.environ.get("FAKE_MAESTRO_SLEEP", "0.02"))
+
+dies = os.environ.get("FAKE_MAESTRO_DRIVER_DIES")
+if dies:
+    n, counter = dies.split(":", 1)
+    seen = int(Path(counter).read_text()) if Path(counter).exists() else 0
+    Path(counter).write_text(str(seen + 1))
+    if seen < int(n):
+        for f in files:
+            log.write("16:21:55.817 [ERROR] maestro.cli.runner.TestSuiteInteractor.runFlow: Failed to complete flow\n"
+                      "maestro.android.DeviceServerDiedException: Device server died during 'deviceInfo' on emulator-5554\n")
+            print(f"[Failed] {f.stem} (0s) (Device server died)", flush=True)
+        log.close()
+        Path(opts["--output"]).write_text("<html>maestro report</html>")
+        sys.exit(1)
 
 
 def say(text):

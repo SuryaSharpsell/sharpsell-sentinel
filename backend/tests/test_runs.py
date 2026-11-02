@@ -182,6 +182,29 @@ def test_summary_lines_and_maestro_log_errors(tmp_path):
     assert msg.startswith("maestro.android.DeviceServerDiedException") and "driver could not start" in msg
 
 
+def test_run_retries_once_when_the_driver_dies_before_starting(client, sample_pdf, monkeypatch, tmp_path):
+    from app.maestro import devices
+
+    resets = []
+    monkeypatch.setattr(devices, "reset_maestro_driver", lambda *a: resets.append(a))
+    job_id = make_job(client, sample_pdf)
+    wait_for(client, job_id)
+
+    monkeypatch.setenv("FAKE_MAESTRO_DRIVER_DIES", f"1:{tmp_path / 'once'}")
+    run = wait_run(client, client.post(f"/api/jobs/{job_id}/runs", json={
+        "platform": "android", "device_id": "emulator-5554", "flows": ["smoke_1_open.yaml"]}).json()["id"])
+    assert run["status"] == "passed" and resets == [("android", "emulator-5554")]
+    assert Path(run["report_dir"], "evidence.attempt1", "maestro.log").exists()
+    events = client.get(f"/api/jobs/{job_id}/events").json()
+    assert any("restarting it and trying again" in e["message"] for e in events)
+
+    monkeypatch.setenv("FAKE_MAESTRO_DRIVER_DIES", f"9:{tmp_path / 'always'}")
+    run = wait_run(client, client.post(f"/api/jobs/{job_id}/runs", json={
+        "platform": "android", "device_id": "emulator-5554", "flows": ["smoke_1_open.yaml"]}).json()["id"])
+    assert run["status"] in ("error", "failed") and len(resets) == 2
+    assert "Close Maestro Studio" in run["error"]
+
+
 def test_add_or_replace_a_build_on_an_existing_job(client, sample_pdf, ios_app_zip, tmp_path):
     import plistlib
     import zipfile

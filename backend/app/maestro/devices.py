@@ -123,6 +123,19 @@ def boot(platform: str, device_id: str) -> str:
     raise DeviceError(f"Can't boot a {platform} device")
 
 
+def reset_maestro_driver(platform: str, device_id: str) -> None:
+    """Stops Maestro's on-device driver (Android) so the next `maestro test` starts a fresh one.
+    Maestro Studio uses the same driver, so an open Studio session on this device loses its connection."""
+    adb = find_android_tool("adb") if platform == "android" else None
+    if not adb:
+        return
+    for pkg in ("dev.mobile.maestro", "dev.mobile.maestro.test"):
+        try:
+            _run([adb, "-s", device_id, "shell", "am", "force-stop", pkg], timeout=15)
+        except DeviceError:
+            pass
+
+
 # ---------------------------------------------------------------- installing builds
 def _installs_file() -> Path:
     return get_settings().data_dir / "installs.json"

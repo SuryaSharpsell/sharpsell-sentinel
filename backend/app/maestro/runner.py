@@ -28,6 +28,7 @@ from app.maestro.results import parse_run
 
 PLATFORM_LABEL = {"ios": "iOS", "android": "Android", "web": "web"}
 POLL_S = 0.4
+DRIVER_RETRIES = 1  # Maestro's driver often dies on its first start (or when Studio holds the device): retry once
 
 
 def maestro_bin() -> str | None:
@@ -146,11 +147,22 @@ def maestro_log_error(log: Path) -> str | None:
             detail = next((l.strip() for l in lines[i + 1 : i + 4] if l.strip() and not l.strip().startswith("at ")), "")
             msg = (detail or line.split("[ERROR]", 1)[1]).strip()
             if "Device server died" in msg or "UNAVAILABLE" in msg:
-                msg += ("\n\nMaestro's driver could not start on the device. Run again (the first run on a new emulator often "
-                        "fails this way); if it keeps failing, restart the emulator, and check that the Mac isn't out of local "
+                msg += ("\n\nMaestro's driver could not start on the device (Test Pilot already retried once). Close Maestro Studio "
+                        "if it is connected to this device (both use the same driver), then run again; if it keeps failing, "
+                        "restart the emulator, and check that the Mac isn't out of local "
                         "ports (netstat -an -p tcp | grep -c TIME_WAIT should be in the hundreds, not ~16000).")
             return msg[:1500]
     return None
+
+
+def driver_died_before_start(log: Path) -> bool:
+    """Maestro's device driver died before any command ran, so a retry is safe (nothing happened in the app)."""
+    try:
+        text = log.read_text(errors="replace")
+    except OSError:
+        return False
+    died = "DeviceServerDiedException" in text or "Device server died" in text
+    return died and "onCommandFinished" not in text and "onCommandStart" not in text
 
 
 class RunManager:
@@ -224,6 +236,51 @@ class RunManager:
         _emit(run, "run.status", f"Run {run.id} started on {label}" + (f": {n_flows} flow(s)" if n_flows else ": default suite"),
               status="running", platform=run.platform, device=run.device_name)
 
+        for attempt in range(DRIVER_RETRIES + 1):
+            returncode, stdout_tail = await self._maestro(run_id, run, cmd, out, n_flows)
+            log = out / "evidence" / "maestro.log"
+            if run_id in self._cancelled or attempt == DRIVER_RETRIES or not driver_died_before_start(log):
+                break
+            _emit(run, "log", f"Maestro's driver didn't start on {label}; restarting it and trying again", level="warn")
+            shutil.rmtree(out / "evidence.attempt1", ignore_errors=True)
+            (out / "evidence").rename(out / "evidence.attempt1")
+            for f in ("report.html", "maestro-output.txt"):
+                (out / f).unlink(missing_ok=True)
+            await asyncio.to_thread(devices.reset_maestro_driver, run.platform, run.device_id)
+
+        cancelled = run_id in self._cancelled
+        # evidence.html with the suite's own script (unchanged), then results from commands.json
+        script = get_settings().maestro_dir / "make_evidence_report.py"
+        if script.exists() and (out / "evidence").exists():
+            rep = await asyncio.create_subprocess_exec(
+                shutil.which("python3") or sys.executable, "-I", str(script), str(out),
+                cwd=str(get_settings().maestro_dir), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            rep_out, _ = await rep.communicate()
+            (out / "evidence-report.txt").write_bytes(rep_out or b"")
+        results = parse_run(out)
+        with session() as s:
+            for r in results:
+                s.add(RunResult(run_id=run_id, **r))
+            s.commit()
+        passed = sum(1 for r in results if r["status"] == "passed")
+        failed = len(results) - passed
+        if cancelled:
+            status, err = "cancelled", None
+        elif results:
+            status, err = ("passed" if failed == 0 and returncode == 0 else "failed"), None
+        else:
+            status = "error"
+            err = maestro_log_error(out / "evidence" / "maestro.log") or (
+                "\n".join(l for l in stdout_tail if l.strip())[-1500:] or f"maestro exited with code {returncode}")
+        run = _update(run_id, status=status, passed=passed, failed=failed, exit_code=returncode, error=err, ended_at=now())
+        summary = (f"Run {run.id} on {label}: " +
+                   ("cancelled" if cancelled else f"{passed} passed, {failed} failed" if results else "Maestro did not run any flow"))
+        _emit(run, "run.finished", summary, level="info" if status == "passed" else "warn" if status in ("failed", "cancelled") else "error",
+              status=status, passed=passed, failed=failed, has_evidence=(out / "evidence.html").exists())
+        return run
+
+    async def _maestro(self, run_id: int, run: Run, cmd: list[str], out: Path, n_flows: int | None) -> tuple[int | None, list[str]]:
+        """One `maestro test` process: streams flow results and live steps as events. Returns (exit code, last output lines)."""
         env = {**os.environ, "PATH": f"{Path.home() / '.maestro' / 'bin'}:{os.environ.get('PATH', '')}"}
         proc = await asyncio.create_subprocess_exec(
             *cmd, cwd=str(get_settings().maestro_dir), env=env,
@@ -270,36 +327,7 @@ class RunManager:
         await reader
         push(follower.poll())
 
-        cancelled = run_id in self._cancelled
-        # evidence.html with the suite's own script (unchanged), then results from commands.json
-        script = get_settings().maestro_dir / "make_evidence_report.py"
-        if script.exists() and (out / "evidence").exists():
-            rep = await asyncio.create_subprocess_exec(
-                shutil.which("python3") or sys.executable, "-I", str(script), str(out),
-                cwd=str(get_settings().maestro_dir), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
-            rep_out, _ = await rep.communicate()
-            (out / "evidence-report.txt").write_bytes(rep_out or b"")
-        results = parse_run(out)
-        with session() as s:
-            for r in results:
-                s.add(RunResult(run_id=run_id, **r))
-            s.commit()
-        passed = sum(1 for r in results if r["status"] == "passed")
-        failed = len(results) - passed
-        if cancelled:
-            status, err = "cancelled", None
-        elif results:
-            status, err = ("passed" if failed == 0 and proc.returncode == 0 else "failed"), None
-        else:
-            status = "error"
-            err = maestro_log_error(out / "evidence" / "maestro.log") or (
-                "\n".join(l for l in stdout_tail if l.strip())[-1500:] or f"maestro exited with code {proc.returncode}")
-        run = _update(run_id, status=status, passed=passed, failed=failed, exit_code=proc.returncode, error=err, ended_at=now())
-        summary = (f"Run {run.id} on {label}: " +
-                   ("cancelled" if cancelled else f"{passed} passed, {failed} failed" if results else "Maestro did not run any flow"))
-        _emit(run, "run.finished", summary, level="info" if status == "passed" else "warn" if status in ("failed", "cancelled") else "error",
-              status=status, passed=passed, failed=failed, has_evidence=(out / "evidence.html").exists())
-        return run
+        return proc.returncode, stdout_tail
 
 
 runs = RunManager()
