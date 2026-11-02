@@ -1,6 +1,7 @@
 """Read the app ID from an APK or an iOS simulator .app (zipped)."""
 from __future__ import annotations
 
+import os
 import plistlib
 import shutil
 import subprocess
@@ -21,6 +22,28 @@ class BuildInfo:
     note: str | None = None  # e.g. "IPA: device build"
 
 
+def android_sdk() -> Path | None:
+    for env in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        if os.environ.get(env) and Path(os.environ[env]).is_dir():
+            return Path(os.environ[env])
+    default = Path.home() / "Library" / "Android" / "sdk"
+    return default if default.is_dir() else None
+
+
+def find_android_tool(name: str) -> str | None:
+    """adb, emulator, aapt2, aapt or apkanalyzer: from PATH, else from the Android SDK folder."""
+    exe = shutil.which(name)
+    if exe:
+        return exe
+    sdk = android_sdk()
+    if not sdk:
+        return None
+    candidates = [sdk / "platform-tools" / name, sdk / "emulator" / name, sdk / "cmdline-tools" / "latest" / "bin" / name]
+    build_tools = sorted((sdk / "build-tools").glob("*"), key=lambda p: [int(x) if x.isdigit() else 0 for x in p.name.split(".")])
+    candidates += [bt / name for bt in reversed(build_tools)]
+    return next((str(c) for c in candidates if c.is_file() and os.access(c, os.X_OK)), None)
+
+
 def read_apk(path: Path) -> BuildInfo:
     if not zipfile.is_zipfile(path):
         raise BuildError(f"{path.name} is not a valid APK")
@@ -29,7 +52,7 @@ def read_apk(path: Path) -> BuildInfo:
         ("aapt2", ["dump", "badging", str(path)]),
         ("aapt", ["dump", "badging", str(path)]),
     ):
-        exe = shutil.which(tool)
+        exe = find_android_tool(tool)
         if not exe:
             continue
         try:
@@ -44,7 +67,7 @@ def read_apk(path: Path) -> BuildInfo:
                 return BuildInfo("android", parts.get("name", "").strip("'") or None, parts.get("versionName", "").strip("'") or None)
     return BuildInfo(
         "android", None, None,
-        note="Couldn't read the app ID: install Android command-line tools (apkanalyzer) to enable this check.",
+        note="Couldn't read the app ID: install Android Studio's SDK build-tools (aapt2) or command-line tools (apkanalyzer).",
     )
 
 

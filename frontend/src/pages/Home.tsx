@@ -10,6 +10,10 @@ export function SetupChecks() {
   if (!data.checks.anthropic_key) missing.push("ANTHROPIC_API_KEY is not set, so AI steps will fail.");
   if (!data.checks.figma_token) missing.push("FIGMA_TOKEN is not set, so Figma links won't work. PNG uploads still do.");
   if (!data.checks.app_repo) missing.push(`App repo not found at ${data.checks.app_repo_path}. Set app_repo_path in config.toml.`);
+  else if (data.checks.maestro_suite === false) missing.push("No Maestro folder in the app repo. Check [maestro] suite_dir in config.toml.");
+  if (data.checks.maestro_version === null) missing.push("Maestro CLI not found, so runs won't work. Install: curl -Ls https://get.maestro.mobile.dev | bash");
+  if (data.checks.maestro_mismatch)
+    missing.push(`Maestro ${data.checks.maestro_version} is installed but the team pins ${data.checks.maestro_pinned} (config.toml [maestro] version). Results may differ.`);
   if (!missing.length) return null;
   return (
     <div className="mb-6 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
@@ -19,7 +23,7 @@ export function SetupChecks() {
           <li key={m}>{m}</li>
         ))}
       </ul>
-      <p className="mt-1 text-xs text-amber-800">Set the variables in the terminal before running `./testpilot ui`, then restart.</p>
+      <p className="mt-1 text-xs text-amber-800">Keys go in .env (or are exported in the terminal) before `./testpilot ui`; restart after changing them.</p>
     </div>
   );
 }

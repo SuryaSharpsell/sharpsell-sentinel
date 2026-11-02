@@ -1,4 +1,4 @@
-"""Database tables. M1-M3 tables are live; M4-M5 tables are added in their milestones.
+"""Database tables. M1-M4 tables are live; M5 tables (flows, id_contract) are added in M5.
 
 JSON-shaped fields are stored as text (`*_json`) and read with json.loads.
 """
@@ -152,3 +152,43 @@ class LlmCall(SQLModel, table=True):
     ok: bool = True
     error: str | None = None
     created_at: datetime = Field(default_factory=now)
+
+
+class Run(SQLModel, table=True):
+    """One `maestro test` run on one device, like run_report.sh. Output lives in report_dir."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    job_id: str = Field(index=True, foreign_key="job.id")
+    platform: str  # ios | android | web
+    device_id: str  # simulator UDID, adb serial, or "chromium"
+    device_name: str = ""
+    status: str = "queued"  # queued | running | passed | failed | error | cancelled
+    flows_json: str = "[]"  # flow files relative to the suite dir
+    include_tags: str = ""
+    exclude_tags: str = ""
+    app_id: str = ""
+    install_build: bool = True  # install the job's build first if the device doesn't have it
+    headless: bool = False  # web only
+    source: str = "manual"  # manual (run panel) | s8_run (pipeline)
+    passed: int = 0
+    failed: int = 0
+    exit_code: int | None = None
+    error: str | None = None
+    report_dir: str | None = None
+    created_at: datetime = Field(default_factory=now)
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+
+
+class RunResult(SQLModel, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    run_id: int = Field(index=True, foreign_key="run.id")
+    flow_file: str  # e.g. unit_select_recipient_search (MAESTRO_FILENAME)
+    flow_name: str = ""
+    status: str  # passed | failed
+    steps: int = 0
+    duration_s: float = 0
+    failed_step: str | None = None
+    error: str | None = None
+    screenshot_path: str | None = None  # failure shot, else the flow's own takeScreenshot
+    evidence_dir: str | None = None

@@ -17,6 +17,7 @@ class AppTarget:
     path: str
     environments: list[str]
     ids: list[str]
+    run_app_ids: dict[str, str] = field(default_factory=dict)  # platform -> APP_ID for flows
 
 
 @dataclass
@@ -29,6 +30,14 @@ class Settings:
     notion_token_env: str
     models: dict[str, str]
     apps: dict[str, AppTarget] = field(default_factory=dict)
+    maestro_version: str = ""
+    maestro_suite: str = "Maestro"
+    maestro_pass_env: list[str] = field(default_factory=lambda: ["LOGIN_EMAIL", "LOGIN_OTP"])
+    git_base_branch: str = ""
+
+    @property
+    def maestro_dir(self) -> Path:
+        return self.app_repo_path / self.maestro_suite
 
     @property
     def db_path(self) -> Path:
@@ -75,6 +84,7 @@ def get_settings() -> Settings:
             path=a.get("path", ""),
             environments=list(a.get("environments", [])),
             ids=list(a.get("ids", [])),
+            run_app_ids=dict(a.get("run_app_ids", {})),
         )
         for key, a in raw.get("apps", {}).items()
     }
@@ -87,4 +97,8 @@ def get_settings() -> Settings:
         notion_token_env=raw.get("notion_token_env", "NOTION_TOKEN"),
         models={"plan": "claude-opus-5-5", "write": "claude-sonnet-5-5", "fast": "claude-haiku-5-5", **raw.get("models", {})},
         apps=apps,
+        maestro_version=str(raw.get("maestro", {}).get("version", "")),
+        maestro_suite=raw.get("maestro", {}).get("suite_dir", "Maestro"),
+        maestro_pass_env=list(raw.get("maestro", {}).get("pass_env", ["LOGIN_EMAIL", "LOGIN_OTP"])),
+        git_base_branch=raw.get("maestro", {}).get("base_branch", ""),
     )

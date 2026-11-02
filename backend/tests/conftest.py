@@ -12,8 +12,58 @@ import pytest
 from fastapi.testclient import TestClient
 
 
+FAKE_DEVICES = [
+    {"id": "SIM-1", "name": "iPhone Test", "platform": "ios", "state": "booted", "os": "iOS 18.3"},
+    {"id": "SIM-2", "name": "iPhone Off", "platform": "ios", "state": "off", "os": "iOS 18.3"},
+    {"id": "emulator-5554", "name": "Pixel Test", "platform": "android", "state": "booted", "os": ""},
+    {"id": "chromium", "name": "Chrome (Maestro)", "platform": "web", "state": "booted", "os": ""},
+]
+
+
+def make_app_repo(root: Path) -> Path:
+    """A throwaway app repo with a small Maestro suite, so tests never touch the real sharp-sell."""
+    import subprocess
+
+    suite = root / "Maestro"
+    (suite / "web").mkdir(parents=True)
+    (suite / "config.yaml").write_text("flows:\n  - smoke_*\n  - unit_*\nexcludeTags:\n  - sends-message\n")
+    (suite / "smoke_1_open.yaml").write_text("# TC-UI-01\nappId: ${APP_ID}\nname: Share sheet opens\ntags:\n  - smoke\n---\n- launchApp\n")
+    (suite / "unit_search_fail.yaml").write_text("appId: ${APP_ID}\nname: Search shows no results\ntags:\n  - unit\n---\n- launchApp\n")
+    (suite / "unit_send.yaml").write_text("appId: ${APP_ID}\nname: Sends a message\ntags:\n  - sends-message\n---\n- launchApp\n")
+    (suite / "web" / "web_smoke_1_open.yaml").write_text("url: x\nname: Share sheet opens (Web)\n---\n- runFlow: ../smoke_1_open.yaml\n")
+    (suite / "make_evidence_report.py").write_text(
+        "import sys, pathlib\nrun = pathlib.Path(sys.argv[1])\n"
+        "names = [p.parent.name for p in (run / 'evidence').rglob('commands.json')]\n"
+        "(run / 'evidence.html').write_text('<html>' + ', '.join(names) + '</html>')\n")
+    for cmd in (["init", "-q", "-b", "main"], ["config", "user.email", "t@example.com"], ["config", "user.name", "T"],
+                ["add", "."], ["commit", "-q", "-m", "init"]):
+        subprocess.run(["git", "-C", str(root), *cmd], check=True)
+    return root
+
+
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
+    import sys
+
+    from app.maestro import devices as dev_mod
+
+    repo = make_app_repo(tmp_path / "app-repo")
+    example = (Path(__file__).resolve().parents[2] / "config.example.toml").read_text()
+    import re as _re
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(_re.sub(r'^app_repo_path = .*$', f'app_repo_path = "{repo}"', example, flags=_re.M))
+    monkeypatch.setenv("TESTPILOT_CONFIG", str(cfg))
+    wrapper = tmp_path / "maestro"
+    wrapper.write_text(f"#!/bin/sh\nexec {sys.executable} {Path(__file__).with_name('fake_maestro.py')} \"$@\"\n")
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("TESTPILOT_MAESTRO", str(wrapper))
+    monkeypatch.setattr(dev_mod, "list_devices", lambda: [dict(d) for d in FAKE_DEVICES])
+    installs = []
+    monkeypatch.setattr(dev_mod, "install_build", lambda *a: installs.append(a) or True)
+    monkeypatch.setattr(dev_mod, "boot", lambda platform, id: f"booting {id}")
+    for k in ("LOGIN_EMAIL", "LOGIN_OTP"):
+        monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("TESTPILOT_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("FIGMA_TOKEN", "figma-test")

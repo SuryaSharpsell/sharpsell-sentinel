@@ -20,6 +20,15 @@ plan = "claude-opus-5-5"     # requirements, test plans
 write = "claude-sonnet-5-5"  # writing and fixing flows (M5)
 fast = "claude-haiku-5-5"    # column mapping, failure labels
 
+# Maestro CLI and the app repo's Maestro suite.
+[maestro]
+version = "2.11.0"          # the team's pinned version; Test Pilot warns if the installed CLI differs
+suite_dir = "Maestro"       # inside app_repo_path; holds config.yaml, subflows/, make_evidence_report.py
+# Names of env vars passed to flows as -e LOGIN_EMAIL=... (put the values in .env, never in flows)
+pass_env = ["LOGIN_EMAIL", "LOGIN_OTP"]
+# Git branch step 9 starts testpilot/<feature> from ("" = the app repo's current HEAD commit)
+base_branch = ""
+
 # The two apps under test. `ids` = app IDs / bundle IDs a build may have.
 # A build whose ID is not listed only gives a warning; add the ID here if it is correct.
 [apps.common]
@@ -27,9 +36,12 @@ label = "Common app"
 path = "companies/sharpsell"
 environments = ["dev", "prod"]
 ids = ["com.sharpsell.sharpsellapp.dev", "com.sharpsell.sharpsellapp", "com.sharpsell.sharpsellappandroid", "com.sharpsell.sharpsell.dev"]
+# APP_ID passed to flows when the job's build doesn't say (a build's own app ID wins)
+run_app_ids = { ios = "com.sharpsell.sharpsellapp.dev", android = "com.sharpsell.sharpsellappandroid" }
 
 [apps.standalone]
 label = "Standalone app"
 path = "companies/sharpsell-test"
 environments = ["uat", "prod"]
-ids = ["com.sharpsell.salesdemo"]
+ids = ["com.sharpsell.salesdemo", "com.sharpsell.sharpsellapp.dev"]
+run_app_ids = { ios = "com.sharpsell.sharpsellapp.dev", android = "com.sharpsell.salesdemo" }

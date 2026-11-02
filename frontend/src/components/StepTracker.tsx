@@ -84,7 +84,7 @@ export function StepTracker({
                 <span className="shrink-0 text-xs tabular-nums text-slate-400">{duration(s.started_at, s.ended_at)}</span>
               )}
             </div>
-            {s.summary && s.status !== "failed" && <p className="mt-0.5 text-xs text-slate-500">{s.summary}</p>}
+            {s.summary && s.status !== "failed" && !(s.status === "skipped" && s.built) && <p className="mt-0.5 text-xs text-slate-500">{s.summary}</p>}
             {s.status === "running" && progress[s.key] && progress[s.key].total > 0 && (
               <div className="mt-1.5">
                 <p className="text-xs text-slate-500">{progress[s.key].message}</p>
@@ -106,6 +106,11 @@ export function StepTracker({
                   Retry this step
                 </button>
               </div>
+            )}
+            {s.status === "skipped" && s.built && !job.running && !job.dry_run && (
+              <button className="btn-secondary mt-1.5 px-2.5 py-1 text-xs" disabled={retrying} onClick={() => onRetry(s.key)}>
+                Run now
+              </button>
             )}
             {s.status === "waiting" && s.key === "s4_review" && onReview && (
               <button className="btn-primary mt-1.5 px-2.5 py-1 text-xs" onClick={onReview}>

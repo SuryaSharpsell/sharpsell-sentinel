@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable
 
 from app.engine.context import StepContext, StepResult
-from app.engine.steps import s1_ingest, s2_requirements, s3_plan, s4_review, stubs
+from app.engine.steps import s1_ingest, s2_requirements, s3_plan, s4_review, s8_run, s9_report, stubs
 
 StepFn = Callable[[StepContext], Awaitable[StepResult]]
 
@@ -29,8 +29,8 @@ STEPS: list[StepDef] = [
     StepDef("s5_ids", "Check element IDs", "M5", None),
     StepDef("s6_write_flows", "Write Maestro flows", "M5", None),
     StepDef("s7_verify", "Run and fix flows", "M5", None),
-    StepDef("s8_run", "Run suite", "M4", None),
-    StepDef("s9_report", "Report", "M4", None),
+    StepDef("s8_run", "Run suite", "M4", s8_run.run),
+    StepDef("s9_report", "Report", "M4", s9_report.run),
 ]
 
 STEP_KEYS = [s.key for s in STEPS]

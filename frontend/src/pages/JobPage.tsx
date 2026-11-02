@@ -6,6 +6,7 @@ import { useJobLive } from "../api/live";
 import { ActivityLog } from "../components/ActivityLog";
 import { GapsPanel } from "../components/GapsPanel";
 import { StepTracker } from "../components/StepTracker";
+import JobFlows from "./JobFlows";
 import JobTestCases from "./JobTestCases";
 import { APP_LABELS, Empty, ErrorNote, Spinner, StatusBadge } from "../components/ui";
 
@@ -111,12 +112,7 @@ export default function JobPage() {
         )}
         {tab === "requirements" && <Requirements jobId={id} />}
         {tab === "cases" && <JobTestCases job={job} />}
-        {tab === "flows" && (
-          <Empty title="Flows and runs arrive in M4 and M5">
-            This tab will list the Maestro flows, run them on the iOS Simulator, Android emulator or Chrome, and show each step
-            as it runs. The device window on your Mac is the live view.
-          </Empty>
-        )}
+        {tab === "flows" && <JobFlows jobId={id} events={events} />}
       </div>
     </div>
   );

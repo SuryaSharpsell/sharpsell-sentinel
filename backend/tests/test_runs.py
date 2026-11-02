@@ -1,0 +1,182 @@
+"""M4: devices, flows, Maestro runs with live steps, evidence, step 8 and step 9 (fake maestro, fake devices)."""
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+from tests.conftest import wait_for
+
+FIGMA = "https://www.figma.com/design/KEY123/CommWiz"
+
+
+def make_job(client, sample_pdf, app="standalone", **extra_files) -> str:
+    files = {"prd": ("prd.pdf", sample_pdf.open("rb"), "application/pdf"), **extra_files}
+    r = client.post("/api/jobs", data={"name": "Share flow v2", "feature_key": "SF", "app": app, "environment": "uat",
+                                       "figma_links": FIGMA, "web_url": "https://dev.example.com"}, files=files)
+    assert r.status_code == 200, r.text
+    return r.json()["id"]
+
+
+def wait_run(client, run_id, timeout=20) -> dict:
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        r = client.get(f"/api/runs/{run_id}").json()
+        if r["status"] not in ("queued", "running") and not r["active"]:
+            return r
+        time.sleep(0.05)
+    raise AssertionError(f"run did not finish: {r}")
+
+
+def test_devices_flows_and_boot(client, sample_pdf):
+    devs = client.get("/api/devices").json()
+    assert {d["platform"] for d in devs} == {"ios", "android", "web"}
+    assert client.post("/api/devices/boot", json={"platform": "ios", "id": "SIM-2"}).json()["message"] == "booting SIM-2"
+    job_id = make_job(client, sample_pdf)
+    fl = {f["file"]: f for f in client.get(f"/api/jobs/{job_id}/flows").json()["flows"]}
+    assert set(fl) == {"smoke_1_open.yaml", "unit_search_fail.yaml", "unit_send.yaml", "web/web_smoke_1_open.yaml"}
+    assert fl["smoke_1_open.yaml"]["default"] and fl["smoke_1_open.yaml"]["tc_ids"] == ["TC-UI-01"]
+    assert not fl["unit_send.yaml"]["default"] and fl["unit_send.yaml"]["excluded_by"] == ["sends-message"]
+    assert fl["web/web_smoke_1_open.yaml"]["platform"] == "web"
+    assert "name: Share sheet opens" in client.get("/api/flows/smoke_1_open.yaml").json()["yaml"]
+    assert client.get("/api/flows/../config.toml").status_code == 404
+    meta = client.get("/api/meta").json()["checks"]
+    assert meta["maestro_version"] == "2.11.0" and not meta["maestro_mismatch"]
+
+
+def test_run_streams_steps_and_saves_results_and_evidence(client, sample_pdf):
+    job_id = make_job(client, sample_pdf)
+    wait_for(client, job_id)
+    r = client.post(f"/api/jobs/{job_id}/runs", json={"platform": "android", "device_id": "emulator-5554",
+                                                      "flows": ["smoke_1_open.yaml", "unit_search_fail.yaml"]})
+    assert r.status_code == 200, r.text
+    run = wait_run(client, r.json()["id"])
+    assert run["status"] == "failed" and (run["passed"], run["failed"]) == (1, 1) and run["exit_code"] == 1
+    assert run["app_id"] == "com.sharpsell.salesdemo"  # standalone android from config
+    res = {x["flow_file"]: x for x in run["results"]}
+    assert res["smoke_1_open"]["status"] == "passed" and res["smoke_1_open"]["flow_name"] == "Share sheet opens"
+    bad = res["unit_search_fail"]
+    assert bad["status"] == "failed" and "Element not found" in bad["error"] and bad["failed_step"].startswith("Step 4")
+    assert bad["has_screenshot"] and client.get(f"/api/run-results/{bad['id']}/screenshot").status_code == 200
+
+    args = json.loads(Path(run["report_dir"], "evidence", "args.json").read_text())
+    assert args["opts"]["--device"] == "emulator-5554" and args["env"]["APP_ID"] == "com.sharpsell.salesdemo"
+    assert args["opts"]["--format"] == "HTML-DETAILED" and args["opts"]["--flatten-debug-output"]
+    assert args["cwd"].endswith("Maestro")  # run from the suite folder, like run_report.sh
+
+    assert run["has_evidence"]
+    assert "Share sheet opens" in client.get(f"/api/runs/{run['id']}/files/evidence.html").text
+    assert client.get(f"/api/runs/{run['id']}/files/report.html").status_code == 200
+    assert client.get(f"/api/runs/{run['id']}/files/..%2F..%2F..%2F..%2Fconfig.toml").status_code == 404
+
+    events = client.get(f"/api/jobs/{job_id}/events").json()
+    steps = [e["data"] for e in events if e["type"] == "run.step" and e["data"].get("kind") == "step"]
+    assert {"text": "Tap on id: share_button", "status": "completed"}.items() <= steps[1].items()
+    assert any(s["status"] == "failed" and "Element not found" in s["error"] for s in steps)
+    flows_done = [e["message"] for e in events if e["type"] == "run.flow"]
+    assert flows_done == ["Flow 1 of 2 passed on Android: Share sheet opens", "Flow 2 of 2 failed on Android: Search shows no results"]
+    assert any(e["type"] == "run.finished" and "1 passed, 1 failed" in e["message"] for e in events)
+
+    fl = {f["stem"]: f for f in client.get(f"/api/jobs/{job_id}/flows").json()["flows"]}
+    assert fl["unit_search_fail"]["results"]["android"]["status"] == "failed"
+    assert client.get(f"/api/jobs/{job_id}/runs").json()[0]["id"] == run["id"]
+
+
+def test_run_validation_install_and_web(client, sample_pdf, ios_app_zip):
+    from app.maestro import devices
+
+    job_id = make_job(client, sample_pdf, ios_app=("Runner.app.zip", ios_app_zip.open("rb"), "application/zip"))
+    wait_for(client, job_id)
+    assert client.post(f"/api/jobs/{job_id}/runs", json={"platform": "ios", "device_id": "SIM-2"}).status_code == 400  # off
+    assert client.post(f"/api/jobs/{job_id}/runs", json={"platform": "ios", "device_id": "emulator-5554"}).status_code == 400
+    assert client.post(f"/api/jobs/{job_id}/runs", json={"platform": "ios", "device_id": "SIM-1", "flows": ["../x.yaml"]}).status_code == 400
+
+    calls = []
+    devices.install_build = lambda *a: calls.append(a) or True  # restored by the autouse fixture's monkeypatch
+    run = wait_run(client, client.post(f"/api/jobs/{job_id}/runs", json={"platform": "ios", "device_id": "SIM-1"}).json()["id"])
+    assert run["app_id"] == "com.sharpsell.sharpsellapp.dev"  # read from the uploaded build
+    assert calls and calls[0][0] == "ios" and str(calls[0][2]).endswith(".app")
+    assert {x["flow_file"] for x in run["results"]} == {"smoke_1_open", "unit_search_fail"}  # default suite: no sends-message
+
+    web = wait_run(client, client.post(f"/api/jobs/{job_id}/runs", json={"platform": "web", "flows": ["web/web_smoke_1_open.yaml"],
+                                                                     "headless": True}).json()["id"])
+    args = json.loads(Path(web["report_dir"], "evidence", "args.json").read_text())
+    assert args["opts"]["-p"] == "web" and args["opts"].get("--headless") and "--device" not in args["opts"]
+    assert args["env"]["WEB_URL"] == "https://dev.example.com" and "APP_ID" not in args["env"]
+
+
+def test_cancel_and_one_run_per_device(client, sample_pdf, monkeypatch):
+    monkeypatch.setenv("FAKE_MAESTRO_SLEEP", "0.4")
+    job_id = make_job(client, sample_pdf)
+    wait_for(client, job_id)
+    body = {"platform": "android", "device_id": "emulator-5554", "flows": ["smoke_1_open.yaml"]}
+    first = client.post(f"/api/jobs/{job_id}/runs", json=body).json()["id"]
+    second = client.post(f"/api/jobs/{job_id}/runs", json=body).json()["id"]
+    time.sleep(0.6)
+    assert client.get(f"/api/runs/{second}").json()["status"] == "queued"
+    assert client.post(f"/api/runs/{first}/cancel").status_code == 200
+    a = wait_run(client, first)
+    b = wait_run(client, second, timeout=30)
+    assert a["status"] == "cancelled" and b["status"] == "passed"
+    assert b["started_at"] >= a["ended_at"]
+    assert client.post(f"/api/runs/{first}/cancel").status_code == 409
+
+
+def test_steps_8_and_9_run_suite_and_commit_catalog(client, sample_pdf):
+    from app.config import get_settings
+
+    job_id = make_job(client, sample_pdf)
+    wait_for(client, job_id)
+    assert client.post(f"/api/jobs/{job_id}/testcases/approve").status_code == 200
+    job = wait_for(client, job_id)
+    steps = {s["key"]: s for s in job["steps"]}
+    assert job["status"] == "done", [(k, v["status"], v["error"]) for k, v in steps.items() if v["error"]]
+    assert steps["s8_run"]["status"] == "done" and steps["s8_run"]["summary"] == "web 1/1 passed"  # only a web URL: web/ flows
+    assert steps["s9_report"]["summary"].startswith("testpilot/share-flow-v2 @ ")
+
+    repo = get_settings().app_repo_path
+    git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True).stdout.strip()  # noqa: E731
+    assert git("branch", "--show-current") == "main"  # the user's checkout is untouched
+    assert not (repo / "tests" / "catalog").exists()
+    catalog = git("show", "testpilot/share-flow-v2:tests/catalog/share-flow-v2.yaml")
+    assert "plan_version: 1" in catalog and "id: TC-SF-001" in catalog and "requirements:" in catalog
+    assert git("log", "-1", "--format=%s", "testpilot/share-flow-v2").startswith("Test Pilot: Share flow v2 test catalog")
+    summary = json.loads((get_settings().job_dir(job_id) / "artifacts" / "summary.json").read_text())
+    assert summary["runs"][0]["platform"] == "web" and summary["coverage"]["uncovered"] == []
+
+    # Running step 9 again with no change adds no commit
+    head = git("rev-parse", "testpilot/share-flow-v2")
+    client.post(f"/api/jobs/{job_id}/steps/s9_report/retry")
+    job = wait_for(client, job_id)
+    assert job["status"] == "done" and git("rev-parse", "testpilot/share-flow-v2") == head
+
+
+def test_step_8_needs_a_running_device(client, sample_pdf, monkeypatch, ios_app_zip):
+    from app.maestro import devices
+
+    monkeypatch.setattr(devices, "list_devices", lambda: [{"id": "SIM-2", "name": "Off", "platform": "ios", "state": "off", "os": ""}])
+    job_id = make_job(client, sample_pdf, ios_app=("Runner.app.zip", ios_app_zip.open("rb"), "application/zip"))
+    wait_for(client, job_id)
+    client.post(f"/api/jobs/{job_id}/testcases/approve")
+    job = wait_for(client, job_id)
+    s8 = next(s for s in job["steps"] if s["key"] == "s8_run")
+    assert job["status"] == "failed" and "No iOS simulator/emulator is running" in s8["error"]
+
+
+def test_summary_lines_and_maestro_log_errors(tmp_path):
+    from app.maestro.output_parser import parse_summary
+    from app.maestro.runner import maestro_log_error
+
+    assert parse_summary("[Failed] Seller logs in (77ms)") == {"status": "failed", "name": "Seller logs in", "seconds": 0.1, "error": ""}
+    assert parse_summary("[Passed] Share sheet opens (1m 5s)")["seconds"] == 65
+    assert parse_summary('[Failed] Probe (24s) (Assertion is false: "x" is visible)')["error"] == 'Assertion is false: "x" is visible'
+    assert parse_summary("2/2 Flows Failed") is None
+    log = tmp_path / "maestro.log"
+    log.write_text("14:49:47.857 [ERROR] maestro.cli.runner.TestSuiteInteractor.runFlow: Failed to complete flow\n"
+                   "maestro.android.DeviceServerDiedException: Device server died during 'deviceInfo' on emulator-5554\n"
+                   "\tat maestro.android.AndroidDeviceConnection.onGrpcDeath(AndroidDeviceConnection.kt:319)\n")
+    msg = maestro_log_error(log)
+    assert msg.startswith("maestro.android.DeviceServerDiedException") and "driver could not start" in msg

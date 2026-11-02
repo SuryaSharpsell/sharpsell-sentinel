@@ -79,7 +79,18 @@ export interface Screen {
 export interface Meta {
   apps: { key: string; label: string; environments: string[] }[];
   steps: { key: string; label: string; milestone: string; built: boolean }[];
-  checks: { anthropic_key: boolean; figma_token: boolean; notion_token?: boolean; app_repo: boolean; app_repo_path: string; fake_ai?: boolean };
+  checks: {
+    anthropic_key: boolean;
+    figma_token: boolean;
+    notion_token?: boolean;
+    app_repo: boolean;
+    app_repo_path: string;
+    fake_ai?: boolean;
+    maestro_version?: string | null;
+    maestro_pinned?: string | null;
+    maestro_mismatch?: boolean;
+    maestro_suite?: boolean;
+  };
   models: Record<string, string>;
 }
 
@@ -155,6 +166,65 @@ export interface PlanDiff {
   };
 }
 
+export type Platform = "ios" | "android" | "web";
+
+export interface Device {
+  id: string;
+  name: string;
+  platform: Platform;
+  state: "booted" | "booting" | "off";
+  os: string;
+}
+
+export interface Flow {
+  file: string;
+  stem: string;
+  name: string;
+  tags: string[];
+  tc_ids: string[];
+  platform: "mobile" | "web";
+  default: boolean;
+  excluded_by: string[];
+  results: Partial<Record<Platform, { status: string; run_id: number; error: string | null }>>;
+}
+
+export interface RunResult {
+  id: number;
+  run_id: number;
+  flow_file: string;
+  flow_name: string;
+  status: "passed" | "failed";
+  steps: number;
+  duration_s: number;
+  failed_step: string | null;
+  error: string | null;
+  has_screenshot: boolean;
+}
+
+export interface Run {
+  id: number;
+  job_id: string;
+  platform: Platform;
+  device_id: string;
+  device_name: string;
+  status: "queued" | "running" | "passed" | "failed" | "error" | "cancelled";
+  flows: string[];
+  include_tags: string;
+  exclude_tags: string;
+  app_id: string;
+  source: string;
+  passed: number;
+  failed: number;
+  exit_code: number | null;
+  error: string | null;
+  created_at: string;
+  started_at: string | null;
+  ended_at: string | null;
+  has_evidence: boolean;
+  active: boolean;
+  results?: RunResult[];
+}
+
 export interface UploadResult {
   version: PlanVersion;
   warnings: string[];
@@ -211,6 +281,17 @@ export const api = {
     form.append("file", file);
     return request<UploadResult>(`/api/jobs/${id}/testcases/upload`, { method: "POST", body: form });
   },
+  devices: () => request<Device[]>("/api/devices"),
+  bootDevice: (platform: Platform, id: string) => request<{ message: string }>("/api/devices/boot", json("POST", { platform, id })),
+  flows: (id: string) => request<{ suite: string; exists: boolean; flows: Flow[] }>(`/api/jobs/${id}/flows`),
+  flowYaml: (file: string) => request<{ file: string; yaml: string }>(`/api/flows/${file}`),
+  builds: (id: string) => request<Record<"ios" | "android", { app_id: string; has_build: boolean }>>(`/api/jobs/${id}/builds`),
+  runs: (id: string) => request<Run[]>(`/api/jobs/${id}/runs`),
+  run: (runId: number) => request<Run>(`/api/runs/${runId}`),
+  startRun: (id: string, body: { platform: Platform; device_id: string; flows: string[]; install_build: boolean; headless: boolean }) =>
+    request<Run>(`/api/jobs/${id}/runs`, json("POST", body)),
+  cancelRun: (runId: number) => request<{ ok: boolean }>(`/api/runs/${runId}/cancel`, { method: "POST" }),
+  maestroStudio: () => request<{ ok: boolean; message: string }>("/api/tools/maestro-studio", { method: "POST" }),
   exportUrl: (id: string, format: "xlsx" | "csv", version: string, compare?: string) =>
     `/api/jobs/${id}/testcases/export?format=${format}&version=${version}${compare ? `&compare=${compare}` : ""}`,
 };

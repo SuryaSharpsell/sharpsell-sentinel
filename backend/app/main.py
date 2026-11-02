@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import jobs, testcases, ws
+from app.api import jobs, runs, testcases, ws
 from app.config import REPO_ROOT
 from app.db import get_engine
 from app.engine.pipeline import recover_interrupted_jobs
@@ -31,12 +31,16 @@ async def lifespan(app: FastAPI):
         logging.getLogger("testpilot").warning("TESTPILOT_FAKE_AI=1: AI replies are offline placeholders, not Claude")
     get_engine()
     recover_interrupted_jobs()
+    from app.maestro.runner import recover_interrupted_runs
+
+    recover_interrupted_runs()
     yield
 
 
-app = FastAPI(title="Test Pilot", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="Test Pilot", version="0.3.0", lifespan=lifespan)
 app.include_router(jobs.router)
 app.include_router(testcases.router)
+app.include_router(runs.router)
 app.include_router(ws.router)
 
 

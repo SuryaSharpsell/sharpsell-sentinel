@@ -26,7 +26,9 @@ def main() -> None:
         if not args.no_open:
             threading.Thread(target=lambda: (time.sleep(1.5), webbrowser.open(url)), daemon=True).start()
         print(f"Test Pilot running at {url}  (Ctrl+C to stop)")
-        uvicorn.run("app.main:app", host="127.0.0.1", port=port, reload=args.reload, log_level="info")
+        # Open WebSockets (the job pages) shouldn't keep Ctrl+C waiting
+        uvicorn.run("app.main:app", host="127.0.0.1", port=port, reload=args.reload, log_level="info",
+                    timeout_graceful_shutdown=2)
 
 
 if __name__ == "__main__":

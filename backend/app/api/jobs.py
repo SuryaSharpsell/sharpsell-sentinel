@@ -19,6 +19,20 @@ from app.events import event_to_dict
 router = APIRouter(prefix="/api")
 
 
+_maestro_cache: dict[str, str | None] = {}
+
+
+def _maestro_checks(s) -> dict:
+    from app.maestro.runner import maestro_version
+
+    if "v" not in _maestro_cache:
+        _maestro_cache["v"] = maestro_version()
+    v = _maestro_cache["v"]
+    return {"maestro_version": v, "maestro_pinned": s.maestro_version or None,
+            "maestro_mismatch": bool(v and s.maestro_version and v != s.maestro_version),
+            "maestro_suite": s.maestro_dir.is_dir()}
+
+
 def claude_fake_on() -> bool:
     from app.agents import claude
 
@@ -135,6 +149,7 @@ def meta():
             "app_repo": s.app_repo_path.exists(),
             "app_repo_path": str(s.app_repo_path),
             "fake_ai": claude_fake_on(),
+            **_maestro_checks(s),
         },
         "models": s.models,
     }
