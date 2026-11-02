@@ -12,6 +12,7 @@ data_dir = "data"
 # Names of the environment variables that hold secrets. Never put keys in this file.
 anthropic_api_key_env = "ANTHROPIC_API_KEY"
 figma_token_env = "FIGMA_TOKEN"
+notion_token_env = "NOTION_TOKEN"  # optional: PRDs from Notion links
 
 # Model per kind of work. Change here, never in code.
 [models]

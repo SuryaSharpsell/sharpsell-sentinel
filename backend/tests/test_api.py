@@ -113,3 +113,48 @@ def test_cancel_and_retry(client, monkeypatch):
     monkeypatch.setattr(stubs, "DRY_RUN_DELAY", 0.0)
     assert client.post(f"/api/jobs/{job_id}/steps/{failed[0]['key']}/retry").status_code == 200
     assert wait_for(client, job_id)["status"] == "done"
+
+
+def test_several_prd_files_and_a_notion_page(client, sample_pdf, sample_docx):
+    from tests.conftest import NOTION_PAGE
+
+    with sample_pdf.open("rb") as a, sample_docx.open("rb") as b:
+        r = client.post(
+            "/api/jobs",
+            data={"name": "Share v2", "feature_key": "SV", "app": "common", "environment": "dev",
+                  "prd_links": f"https://www.notion.so/sharpsell/Share-v2-PRD-{NOTION_PAGE}",
+                  "figma_links": "https://www.figma.com/design/KEY123/CommWiz", "web_url": "https://dev.example.com"},
+            files=[("prd", ("prd.pdf", a, "application/pdf")),
+                   ("prd", ("rules.docx", b, "application/vnd.openxmlformats-officedocument.wordprocessingml.document"))],
+        )
+    assert r.status_code == 200, r.text
+    job_id = r.json()["id"]
+    assert [i["kind"] for i in r.json()["inputs"]].count("prd") == 2
+    job = wait_for(client, job_id)
+    s1 = job["steps"][0]
+    assert s1["status"] == "done", s1
+    assert s1["summary"].startswith("PRD 3 docs")
+    md = client.get(f"/api/jobs/{job_id}/prd.md").text
+    assert "<!-- doc 1: prd.pdf -->" in md and "<!-- doc 2: rules.docx -->" in md and "<!-- doc 3: Notion: Share v2 PRD -->" in md
+    reqs = client.get(f"/api/jobs/{job_id}/requirements").json()
+    assert reqs[0]["source_ref"].startswith("p.1")  # fake AI echoes its own refs; real refs come from the prompt
+    events = client.get(f"/api/jobs/{job_id}/events").json()
+    assert any("Read Notion page “Share v2 PRD”" in e["message"] for e in events)
+
+
+def test_notion_link_without_token_fails_clearly(client, monkeypatch):
+    from app import config
+    from tests.conftest import NOTION_PAGE
+
+    monkeypatch.delenv("NOTION_TOKEN")
+    config.get_settings.cache_clear()
+    r = client.post("/api/jobs", data={"name": "N", "app": "common", "environment": "dev",
+                                       "prd_links": f"https://www.notion.so/{NOTION_PAGE}",
+                                       "figma_links": "https://www.figma.com/file/KEY123/x", "web_url": "https://dev.example.com"})
+    assert r.status_code == 200, r.text
+    s1 = wait_for(client, r.json()["id"])["steps"][0]
+    assert s1["status"] == "failed" and "NOTION_TOKEN" in s1["error"]
+    bad = client.post("/api/jobs", data={"name": "N", "app": "common", "environment": "dev",
+                                         "prd_links": "https://example.com/page", "web_url": "https://x.example",
+                                         "figma_links": "https://www.figma.com/file/KEY123/x"})
+    assert bad.status_code == 400 and "Notion" in bad.json()["detail"]

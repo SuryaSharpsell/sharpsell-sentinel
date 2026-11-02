@@ -131,6 +131,7 @@ def meta():
         "checks": {
             "anthropic_key": bool(s.anthropic_api_key),
             "figma_token": bool(s.figma_token),
+            "notion_token": bool(s.notion_token),
             "app_repo": s.app_repo_path.exists(),
             "app_repo_path": str(s.app_repo_path),
             "fake_ai": claude_fake_on(),
@@ -148,8 +149,9 @@ async def create_job(
     feature_key: str = Form(""),
     dry_run: bool = Form(False),
     figma_links: str = Form(""),
+    prd_links: str = Form(""),
     web_url: str = Form(""),
-    prd: UploadFile | None = File(None),
+    prd: list[UploadFile] = File(default_factory=list),
     figma_pngs: list[UploadFile] = File(default_factory=list),
     testcases: UploadFile | None = File(None),
     apk: UploadFile | None = File(None),
@@ -169,17 +171,27 @@ async def create_job(
         raise HTTPException(400, "Feature key must be 1-8 letters/digits starting with a letter, e.g. CW")
 
     links = [l.strip() for l in re.split(r"[\s,]+", figma_links) if l.strip()]
+    notion_links = [l.strip() for l in re.split(r"[\s,]+", prd_links) if l.strip()]
+    prds = [p for p in prd if p and p.filename]
     pngs = [p for p in figma_pngs if p and p.filename]
     web_url = web_url.strip()
     if web_url and not re.match(r"^https?://", web_url):
         raise HTTPException(400, "Web URL must start with http:// or https://")
     if not dry_run:
-        if not prd or not prd.filename:
-            raise HTTPException(400, "Upload the PRD")
+        if not prds and not notion_links:
+            raise HTTPException(400, "Upload the PRD or add a Notion link")
         if not links and not pngs:
             raise HTTPException(400, "Add a Figma link or upload Figma PNG exports")
         if not ((apk and apk.filename) or (ios_app and ios_app.filename) or web_url):
             raise HTTPException(400, "Add at least one build (APK, iOS .app zip) or a web URL")
+        if notion_links:
+            from app.parsers.notion import NotionError, parse_notion_url
+
+            try:
+                for l in notion_links:
+                    parse_notion_url(l)
+            except NotionError as e:
+                raise HTTPException(400, str(e)) from e
         if links:
             from app.parsers.figma import FigmaError, merge_refs
 
@@ -191,8 +203,8 @@ async def create_job(
     job = Job(name=name, feature_key=feature_key, app=app, environment=environment, dry_run=dry_run)
     inputs: list[Input] = []
     try:
-        if prd and prd.filename:
-            inputs.append(await _save_upload(job.id, "prd", prd))
+        for p in prds:
+            inputs.append(await _save_upload(job.id, "prd", p))
         for p in pngs:
             inputs.append(await _save_upload(job.id, "figma_png", p))
         if testcases and testcases.filename:
@@ -206,6 +218,8 @@ async def create_job(
 
         shutil.rmtree(settings.job_dir(job.id), ignore_errors=True)
         raise
+    for l in notion_links:
+        inputs.append(Input(job_id=job.id, kind="prd_link", url=l))
     for l in links:
         inputs.append(Input(job_id=job.id, kind="figma_link", url=l))
     if web_url:

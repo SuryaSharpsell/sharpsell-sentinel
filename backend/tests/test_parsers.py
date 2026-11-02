@@ -104,3 +104,59 @@ def test_apk_without_tools_gives_note(tmp_path, monkeypatch):
     monkeypatch.setattr(builds.shutil, "which", lambda _: None)
     info = builds.read_apk(p)
     assert info.app_id is None and "apkanalyzer" in info.note
+
+
+# ------------------------------------------------------------------ Notion and several PRD documents
+def test_notion_url_parsing():
+    from app.parsers.notion import NotionError, parse_notion_url
+
+    want = "01234567-89ab-cdef-0123-456789abcdef"
+    for url in (
+        "https://www.notion.so/sharpsell/Share-v2-PRD-0123456789abcdef0123456789abcdef",
+        "https://www.notion.so/0123456789abcdef0123456789abcdef?v=1",
+        "https://sharpsell.notion.site/Share-0123456789abcdef0123456789abcdef?pvs=4",
+        "https://www.notion.so/sharpsell/db?p=0123456789abcdef0123456789abcdef&pm=s",
+        "01234567-89ab-cdef-0123-456789abcdef",
+    ):
+        assert parse_notion_url(url) == want, url
+    for bad in ("https://example.com/0123456789abcdef0123456789abcdef", "https://www.notion.so/no-id-here"):
+        with pytest.raises(NotionError):
+            parse_notion_url(bad)
+
+
+def test_notion_page_to_markdown():
+    from app.parsers.notion import NotionClient
+    from tests.conftest import NOTION_PAGE, notion_transport
+
+    warnings = []
+    title, md = NotionClient("notion-test", transport=notion_transport()).page_markdown(
+        f"https://www.notion.so/x/PRD-{NOTION_PAGE}", warn=warnings.append)
+    assert title == "Share v2 PRD"
+    assert md.startswith("<!-- page 1 -->\n# Share v2 PRD")
+    assert "## Recipient selection" in md
+    assert "- Opted-out recipients are disabled\n  - A notice explains why" in md  # nested list
+    assert "1. Open share\n2. Pick recipient" in md  # numbering across the paginated reply
+    assert "| Name | Max 40 characters |" in md
+    assert "## Edge cases" in md and "retry message" in md  # sub-page content
+    assert any("Copy deck" in w for w in warnings)
+
+
+def test_notion_errors_are_clear():
+    from app.parsers.notion import NotionClient, NotionError
+    from tests.conftest import NOTION_PAGE, notion_transport
+
+    with pytest.raises(NotionError, match="Connections"):
+        NotionClient("notion-test", transport=notion_transport(404)).page_markdown(NOTION_PAGE)
+    with pytest.raises(NotionError, match="NOTION_TOKEN"):
+        NotionClient("notion-test", transport=notion_transport(401)).page_markdown(NOTION_PAGE)
+
+
+def test_several_documents_keep_their_names_in_refs():
+    from app.parsers.prd import combine_documents, split_sections
+
+    one = "<!-- page 1 -->\n## Search\nSearch text\n<!-- page 2 -->\n## Opt out\nOpt text"
+    two = "<!-- page 1 -->\n# Share v2\n## Offline\nOffline text"
+    assert combine_documents([("a.pdf", one)]) == one
+    refs = [s.ref for s in split_sections(combine_documents([("a.pdf", one), ("Notion: Share v2", two)]))]
+    assert refs == ["a.pdf · p.1 § Search", "a.pdf · p.2 § Opt out", "Notion: Share v2 · p.1 § Share v2",
+                    "Notion: Share v2 · p.1 § Offline"]

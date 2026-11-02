@@ -26,6 +26,7 @@ class Settings:
     data_dir: Path
     anthropic_api_key_env: str
     figma_token_env: str
+    notion_token_env: str
     models: dict[str, str]
     apps: dict[str, AppTarget] = field(default_factory=dict)
 
@@ -45,6 +46,10 @@ class Settings:
     @property
     def figma_token(self) -> str | None:
         return os.environ.get(self.figma_token_env) or None
+
+    @property
+    def notion_token(self) -> str | None:
+        return os.environ.get(self.notion_token_env) or None
 
 
 def _resolve(p: str, base: Path) -> Path:
@@ -79,6 +84,7 @@ def get_settings() -> Settings:
         data_dir=data_dir,
         anthropic_api_key_env=raw.get("anthropic_api_key_env", "ANTHROPIC_API_KEY"),
         figma_token_env=raw.get("figma_token_env", "FIGMA_TOKEN"),
+        notion_token_env=raw.get("notion_token_env", "NOTION_TOKEN"),
         models={"plan": "claude-opus-5-5", "write": "claude-sonnet-5-5", "fast": "claude-haiku-5-5", **raw.get("models", {})},
         apps=apps,
     )

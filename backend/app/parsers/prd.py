@@ -1,4 +1,8 @@
-"""PRD (PDF or DOCX) -> Markdown with page markers, plus section splitting for the AI."""
+"""PRD (PDF or DOCX) -> Markdown with page markers, plus section splitting for the AI.
+
+A job can have several PRD documents (files and Notion pages). `combine_documents` joins them with
+`<!-- doc N: name -->` markers so each section's reference names its document.
+"""
 from __future__ import annotations
 
 import re
@@ -7,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 PAGE_MARK = re.compile(r"<!-- page (\d+) -->")
+DOC_MARK = re.compile(r"<!-- doc \d+: (.*?) -->")
 HEADING = re.compile(r"^(#{1,6})\s+(.*)$")
 
 
@@ -24,13 +29,25 @@ def prd_to_markdown(path: Path) -> str:
         md = path.read_text(errors="replace")
     else:
         raise PrdParseError(f"Unsupported PRD format {suffix}. Use PDF or DOCX.")
+    return check_text(md, path.name)
+
+
+def check_text(md: str, name: str) -> str:
+    """Tidies blank lines and rejects documents with almost no text (e.g. scanned PDFs)."""
     md = re.sub(r"\n{3,}", "\n\n", md).strip()
-    if len(re.sub(r"<!--.*?-->|\s", "", md)) < 200:
+    if len(re.sub(r"<!--.*?-->|^#.*$|\s", "", md, flags=re.M)) < 200:
         raise PrdParseError(
-            "The PRD has almost no text. If it is a scanned PDF, export it from the source "
-            "(Google Docs, Word, Confluence) as a text PDF or DOCX."
+            f"{name} has almost no text. If it is a scanned PDF, export it from the source "
+            "(Google Docs, Word, Confluence, Notion) as a text PDF or DOCX."
         )
     return md + "\n"
+
+
+def combine_documents(docs: list[tuple[str, str]]) -> str:
+    """docs: (name, markdown). One document is returned as is; several get doc markers."""
+    if len(docs) == 1:
+        return docs[0][1]
+    return "\n".join(f"<!-- doc {i}: {name.replace('-->', '')} -->\n{md}" for i, (name, md) in enumerate(docs, start=1))
 
 
 # ---------------------------------------------------------------- PDF
@@ -128,23 +145,31 @@ class Section:
     title: str
     page: int
     text: str
+    doc: str = ""
 
     @property
     def ref(self) -> str:
-        return f"p.{self.page} § {self.title}" if self.title else f"p.{self.page}"
+        r = f"p.{self.page} § {self.title}" if self.title else f"p.{self.page}"
+        return f"{self.doc} · {r}" if self.doc else r
 
 
 def split_sections(md: str) -> list[Section]:
     sections: list[Section] = []
     title, page, buf = "", 1, []
     cur_page = 1
+    doc = ""
 
     def flush():
         text = "\n".join(buf).strip()
         if re.sub(r"<!--.*?-->|\s", "", text):
-            sections.append(Section(title, page, text))
+            sections.append(Section(title, page, text, doc))
 
     for line in md.splitlines():
+        dm = DOC_MARK.search(line)
+        if dm:
+            flush()
+            doc, title, page, buf, cur_page = dm.group(1).strip(), "", 1, [], 1
+            continue
         pm = PAGE_MARK.search(line)
         if pm:
             cur_page = int(pm.group(1))
@@ -171,12 +196,12 @@ def chunk_sections(sections: list[Section], max_chars: int = 14000) -> list[list
             parts, piece, n = [], [], 0
             for para in sec.text.split("\n\n"):
                 if n + len(para) > max_chars and piece:
-                    parts.append(Section(sec.title, sec.page, "\n\n".join(piece)))
+                    parts.append(Section(sec.title, sec.page, "\n\n".join(piece), sec.doc))
                     piece, n = [], 0
                 piece.append(para)
                 n += len(para) + 2
             if piece:
-                parts.append(Section(sec.title, sec.page, "\n\n".join(piece)))
+                parts.append(Section(sec.title, sec.page, "\n\n".join(piece), sec.doc))
         for part in parts:
             if size + len(part.text) > max_chars and cur:
                 chunks.append(cur)

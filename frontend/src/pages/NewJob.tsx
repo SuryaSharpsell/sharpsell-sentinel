@@ -17,6 +17,7 @@ export default function NewJob() {
   const [environment, setEnvironment] = useState("dev");
   const [dryRun, setDryRun] = useState(false);
   const [figmaLinks, setFigmaLinks] = useState("");
+  const [prdLinks, setPrdLinks] = useState("");
   const [webUrl, setWebUrl] = useState("");
   const [prd, setPrd] = useState<File[]>([]);
   const [pngs, setPngs] = useState<File[]>([]);
@@ -39,8 +40,9 @@ export default function NewJob() {
       f.append("environment", envs.includes(environment) ? environment : envs[0] ?? "dev");
       f.append("dry_run", String(dryRun));
       f.append("figma_links", figmaLinks);
+      f.append("prd_links", prdLinks);
       f.append("web_url", webUrl);
-      if (prd[0]) f.append("prd", prd[0]);
+      prd.forEach((p) => f.append("prd", p));
       pngs.forEach((p) => f.append("figma_pngs", p));
       if (cases[0]) f.append("testcases", cases[0]);
       if (apk[0]) f.append("apk", apk[0]);
@@ -56,7 +58,7 @@ export default function NewJob() {
   const missing: string[] = [];
   if (!name.trim()) missing.push("job name");
   if (!dryRun) {
-    if (!prd.length) missing.push("PRD");
+    if (!prd.length && !prdLinks.trim()) missing.push("PRD file or Notion link");
     if (!figmaLinks.trim() && !pngs.length) missing.push("Figma link or PNGs");
     if (!apk.length && !ios.length && !webUrl.trim()) missing.push("a build or web URL");
   }
@@ -133,7 +135,36 @@ export default function NewJob() {
 
       <section className="card mt-4 space-y-4 p-5">
         <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">Inputs</h2>
-        <FilePick label="PRD" required={!dryRun} accept=".pdf,.docx,.md,.txt" hint="PDF or DOCX. Text PDFs only, not scans." files={prd} onChange={setPrd} />
+        <FilePick
+          label="PRD documents"
+          required={!dryRun && !prdLinks.trim()}
+          accept=".pdf,.docx,.md,.txt"
+          multiple
+          hint="PDF, DOCX or Markdown. Add as many as the feature needs (PRD, addendum, rules sheet); they are read as one PRD. Text PDFs only, not scans."
+          files={prd}
+          onChange={setPrd}
+        />
+        <div>
+          <label className="label" htmlFor="notion">
+            PRD Notion links <span className="font-normal text-slate-400">(optional, instead of or as well as files)</span>
+          </label>
+          <textarea
+            id="notion"
+            rows={2}
+            className="input font-mono text-xs"
+            placeholder="https://www.notion.so/sharpsell/Feature-PRD-0123456789abcdef0123456789abcdef   (one per line; sub-pages are read too)"
+            value={prdLinks}
+            onChange={(e) => setPrdLinks(e.target.value)}
+          />
+          {meta && !meta.checks.notion_token ? (
+            <p className="hint text-amber-700">
+              Needs NOTION_TOKEN in .env: Notion → Settings → Connections → Develop or manage integrations → New internal integration
+              (read content only). Then share the PRD page with it (••• → Connections) and restart Test Pilot.
+            </p>
+          ) : (
+            <p className="hint">Share each page with your Test Pilot integration first (••• → Connections).</p>
+          )}
+        </div>
         <div>
           <label className="label" htmlFor="figma">
             Figma links {!dryRun && <span className="font-normal text-slate-400">(a link or PNGs below is required)</span>}

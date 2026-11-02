@@ -6,7 +6,7 @@ inputs → requirements and PRD gaps → test plan → review → element IDs �
 **This is v0.2 (milestones M1–M3 of the build spec).** Working now:
 
 - Home, New job and Job pages, with live progress over a WebSocket (reload-safe, reconnects by itself)
-- Step 1 **Read inputs**: PRD (PDF/DOCX) to Markdown with page refs, Figma via the REST API (frames, on-screen text, PNGs) or PNG uploads, existing test cases (XLSX/CSV, columns matched automatically; saved as plan **v0**), APK / iOS simulator `.app` app-ID check, web URL check
+- Step 1 **Read inputs**: one or more PRD documents (PDF/DOCX/Markdown files and Notion page links, sub-pages included) combined into one Markdown PRD whose section refs name the document and page, Figma via the REST API (frames, on-screen text, PNGs) or PNG uploads, existing test cases (XLSX/CSV, columns matched automatically; saved as plan **v0**), APK / iOS simulator `.app` app-ID check, web URL check
 - Step 2 **Requirements and PRD gaps** with Claude: numbered `REQ-<KEY>-NN` requirements with acceptance criteria and PRD source, plus questions for the PM that you can answer or ignore in the UI
 - Step 3 **Test plan** with Claude: `TC-<KEY>-NNN` cases with priority (P0–P3), type (`auto_e2e`, `auto_lower`, `auto_stubbed`, `manual_assisted`, `manual_exploratory`) and the rubric rule behind it, steps, expected result, test data, fixtures, and a path to automation for manual cases. Uses requirements, Figma screens, gap answers and your uploaded cases (their IDs are kept when they look like real IDs, and every uploaded case is linked or listed as dropped). Code check: every requirement has at least one case (one fill-in AI call, then the step fails and names the requirement)
 - Step 4 **Review**: the job shows "Waiting for you" until you click **Approve plan**
@@ -32,10 +32,19 @@ cp config.example.toml config.toml                   # edit app_repo_path if sha
 # 3. Secrets: either export them (e.g. in ~/.zshrc) ...
 export ANTHROPIC_API_KEY=sk-ant-...                  # needed for steps 2 and 3
 export FIGMA_TOKEN=figd_...                          # Figma > Settings > Security > Personal access tokens (read-only)
+export NOTION_TOKEN=ntn_...                          # optional, for PRDs in Notion (see below)
 # ... or put the same KEY=value lines in .env next to this README (gitignored; ./testpilot loads it)
 ```
 
 Optional: install Android command-line tools so `apkanalyzer` can read APK app IDs (without it you only get a warning).
+
+### PRDs in Notion
+
+1. Notion → Settings → Connections → **Develop or manage integrations** → New integration (type Internal, capability **Read content** only). Copy its secret into `NOTION_TOKEN`.
+2. Open each PRD page → **•••** → **Connections** → add the integration. Sub-pages are shared with it automatically.
+3. Paste the page link into **PRD Notion links** on New job. Text, headings, lists, toggles, callouts, tables and sub-pages are read; databases inside the page are not (export them as CSV or PDF and upload instead).
+
+No integration allowed in your workspace? Export the page (••• → Export → PDF or Markdown) and upload the file.
 
 ## Run
 
@@ -72,9 +81,9 @@ backend/app/
   agents/claude.py        Claude wrapper: JSON schema check, one retry, token logging, {{include:x}} in prompts
   agents/prompts/         one .md prompt per AI step (versioned); rubric.md = manual vs automation rubric
   agents/fake.py          offline stand-in for Claude (TESTPILOT_FAKE_AI=1, tests)
-  parsers/                prd, figma, testcases, builds
+  parsers/                prd, notion, figma, testcases, builds
   db/models.py            SQLite tables
-backend/tests/            pytest (33 tests, fake AI + fake Figma)
+backend/tests/            pytest (39 tests, fake AI, Figma and Notion)
 frontend/src/             React + Vite + Tailwind
 data/                     jobs, uploads, testpilot.db (gitignored)
 ```

@@ -1,6 +1,6 @@
 """Step 1: read every input and save normalized artifacts.
 
-PRD -> artifacts/prd.md · Figma -> screens table + artifacts/figma/*.png · test cases -> artifacts/testcases_uploaded.json + test plan v0
+PRD files + Notion pages -> artifacts/prd.md · Figma -> screens table + artifacts/figma/*.png · test cases -> artifacts/testcases_uploaded.json + test plan v0
 builds -> artifacts/builds.json (detected app IDs) · web URL -> reachability check
 """
 from __future__ import annotations
@@ -18,7 +18,8 @@ from app.db.models import Screen
 from app.engine.context import StepContext, StepError, StepResult
 from app.parsers import builds as builds_parser
 from app.parsers.figma import FigmaClient, FigmaError, merge_refs
-from app.parsers.prd import PrdParseError, prd_to_markdown, split_sections
+from app.parsers.notion import NotionClient, NotionError
+from app.parsers.prd import PrdParseError, check_text, combine_documents, prd_to_markdown, split_sections
 from app.parsers.testcases import STANDARD, TestCaseParseError, parse_testcases
 
 
@@ -30,20 +31,48 @@ def _run(ctx: StepContext) -> StepResult:
     art = ctx.artifacts_dir()
     summary: list[str] = []
 
-    # ---- PRD -------------------------------------------------------------
+    # ---- PRD: files and Notion pages, combined into one document --------
     prds = ctx.inputs("prd")
-    if not prds:
+    notion_links = [i.url for i in ctx.inputs("prd_link") if i.url]
+    if not prds and not notion_links:
         raise StepError("No PRD uploaded")
-    ctx.log(f"Reading PRD: {prds[0].filename}")
-    try:
-        md = prd_to_markdown(Path(prds[0].path))
-    except PrdParseError as e:
-        raise StepError(str(e)) from e
+    docs: list[tuple[str, str]] = []
+    for p in prds:
+        ctx.log(f"Reading PRD: {p.filename}")
+        try:
+            docs.append((p.filename or Path(p.path).name, prd_to_markdown(Path(p.path))))
+        except PrdParseError as e:
+            raise StepError(str(e)) from e
+    if notion_links:
+        token = ctx.settings.notion_token
+        if not token:
+            raise StepError(
+                f"No Notion token. Set {ctx.settings.notion_token_env} in .env (Notion > Settings > Connections > "
+                "Develop or manage integrations > New internal integration, read content only), share the PRD page "
+                "with it, and click Retry. Or export the page as PDF and upload it instead."
+            )
+        client = NotionClient(token)
+        for url in notion_links:
+            ctx.check_cancel()
+            try:
+                title, page_md = client.page_markdown(url, warn=ctx.warn)
+                docs.append((f"Notion: {title}", check_text(page_md, f"Notion page “{title}”")))
+            except (NotionError, PrdParseError) as e:
+                raise StepError(str(e)) from e
+            except httpx.HTTPError as e:
+                raise StepError(f"Could not reach Notion: {e}") from e
+            ctx.log(f"Read Notion page “{title}” ({len(page_md):,} characters)")
+    md = combine_documents(docs)
     (art / "prd.md").write_text(md)
     pages = md.count("<!-- page ")
     sections = split_sections(md)
-    ctx.log(f"PRD read: {pages} page(s), {len(sections)} section(s), {len(md):,} characters", data={"artifact": "prd.md"})
-    summary.append(f"PRD {pages} page{'s' if pages != 1 else ''}")
+    ctx.log(f"PRD read: {len(docs)} document(s), {len(sections)} section(s), {len(md):,} characters", data={"artifact": "prd.md"})
+    if len(docs) > 1:
+        summary.append(f"PRD {len(docs)} docs")
+    elif notion_links:
+        summary.append("PRD from Notion")
+    else:
+        summary.append(f"PRD {pages} page{'s' if pages != 1 else ''}" if pages else "PRD read")
     ctx.check_cancel()
 
     # ---- Figma -----------------------------------------------------------

@@ -79,7 +79,7 @@ export interface Screen {
 export interface Meta {
   apps: { key: string; label: string; environments: string[] }[];
   steps: { key: string; label: string; milestone: string; built: boolean }[];
-  checks: { anthropic_key: boolean; figma_token: boolean; app_repo: boolean; app_repo_path: string; fake_ai?: boolean };
+  checks: { anthropic_key: boolean; figma_token: boolean; notion_token?: boolean; app_repo: boolean; app_repo_path: string; fake_ai?: boolean };
   models: Record<string, string>;
 }
 

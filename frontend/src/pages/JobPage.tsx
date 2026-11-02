@@ -124,6 +124,7 @@ export default function JobPage() {
 
 const KIND_LABEL: Record<string, string> = {
   prd: "PRD",
+  prd_link: "Notion",
   figma_link: "Figma",
   figma_png: "Figma PNG",
   testcases: "Test cases",

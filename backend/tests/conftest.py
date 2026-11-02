@@ -17,6 +17,7 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("TESTPILOT_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("FIGMA_TOKEN", "figma-test")
+    monkeypatch.setenv("NOTION_TOKEN", "notion-test")
     from app import config, db
     from app.agents import claude
     from app.engine.steps import stubs
@@ -184,7 +185,10 @@ def client(monkeypatch):
     from app.engine.steps import s1_ingest
     from app.parsers.figma import FigmaClient
 
+    from app.parsers.notion import NotionClient
+
     monkeypatch.setattr(s1_ingest, "FigmaClient", lambda token: FigmaClient(token, transport=figma_transport()))
+    monkeypatch.setattr(s1_ingest, "NotionClient", lambda token: NotionClient(token, transport=notion_transport()))
 
     class FakeResp:
         status_code = 200
@@ -194,3 +198,49 @@ def client(monkeypatch):
 
     with TestClient(app) as c:
         yield c
+
+
+# ------------------------------------------------------------------ fake Notion
+NOTION_PAGE = "0123456789abcdef0123456789abcdef"
+NOTION_PAGE_ID = "01234567-89ab-cdef-0123-456789abcdef"
+
+
+def notion_transport(status: int = 200) -> httpx.MockTransport:
+    def rt(text, **ann):
+        return [{"plain_text": text, "annotations": ann}]
+
+    def block(id, type, text="", children=False, **extra):
+        return {"id": id, "type": type, "has_children": children, type: {"rich_text": rt(text), **extra}}
+
+    long = "Users can search recipients by name, and recent recipients are listed first in the share sheet. "
+    children = {
+        NOTION_PAGE_ID: [
+            [block("h1", "heading_1", "Recipient selection"), block("p1", "paragraph", long * 2),
+             block("b1", "bulleted_list_item", "Opted-out recipients are disabled", children=True)],
+            [block("n1", "numbered_list_item", "Open share"), block("n2", "numbered_list_item", "Pick recipient"),
+             {"id": "t1", "type": "table", "has_children": True, "table": {}},
+             {"id": "cp", "type": "child_page", "has_children": True, "child_page": {"title": "Edge cases"}},
+             {"id": "db", "type": "child_database", "has_children": False, "child_database": {"title": "Copy deck"}}],
+        ],
+        "b1": [[block("b1a", "bulleted_list_item", "A notice explains why")]],
+        "t1": [[{"id": "r1", "type": "table_row", "table_row": {"cells": [rt("Field"), rt("Rule")]}},
+                {"id": "r2", "type": "table_row", "table_row": {"cells": [rt("Name"), rt("Max 40 characters")]}}]],
+        "cp": [[block("cp1", "paragraph", "When offline, the share button shows a retry message.")]],
+    }
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        assert req.headers["Authorization"] == "Bearer notion-test" and req.headers["Notion-Version"]
+        if status != 200:
+            return httpx.Response(status, json={"object": "error"})
+        path = req.url.path
+        if path == f"/v1/pages/{NOTION_PAGE_ID}":
+            return httpx.Response(200, json={"properties": {"Name": {"type": "title", "title": rt("Share v2 PRD")}}})
+        m = path.removeprefix("/v1/blocks/").removesuffix("/children")
+        pages = children.get(m)
+        if pages is None:
+            return httpx.Response(404, json={})
+        i = int(req.url.params.get("start_cursor", "0"))
+        return httpx.Response(200, json={"results": pages[i], "has_more": i + 1 < len(pages),
+                                         "next_cursor": str(i + 1) if i + 1 < len(pages) else None})
+
+    return httpx.MockTransport(handler)
