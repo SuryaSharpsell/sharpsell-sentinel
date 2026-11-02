@@ -355,3 +355,72 @@ def test_version_refs(client, ref, expected):
     v.create_version("j_x", "edited", "", [("TC-X-001", {"title": "u"}, None)])
     got = v.get_version("j_x", ref)
     assert (got.version_no if got else None) == expected
+
+
+def test_retry_after_credit_error_reuses_finished_parts_and_regenerate_starts_fresh(client, sample_pdf, monkeypatch):
+    from app.engine.context import StepError
+    from app.engine.steps import s3_plan
+
+    monkeypatch.setattr(s3_plan, "BATCH", 1)  # one requirement per part -> 2 parts
+    calls, broke = [], {"on": True}
+
+    def flaky(prompt, user):
+        if prompt == "s3_plan":
+            calls.append(user)
+            if broke["on"] and "REQ-CW-02" in user:
+                raise StepError("Your Anthropic credit balance is too low.")
+        return fake_llm(prompt, user)
+
+    use_fake(flaky)
+    job_id = start_job(client, sample_pdf)
+    job = wait_for(client, job_id)
+    s3 = next(s for s in job["steps"] if s["key"] == "s3_plan")
+    assert job["status"] == "failed" and "credit balance" in s3["error"]
+    assert len(calls) == 2
+
+    broke["on"] = False
+    calls.clear()
+    client.post(f"/api/jobs/{job_id}/steps/s3_plan/retry")
+    assert wait_for(client, job_id)["status"] == "waiting"
+    assert len(calls) == 1 and "REQ-CW-02" in calls[0]  # part 1 came from the cache
+    events = client.get(f"/api/jobs/{job_id}/events").json()
+    assert any("REQ-CW-01" in e["message"] and "reused from the last run" in e["message"] for e in events)
+
+    calls.clear()  # Regenerate after success asks the AI for every part again
+    client.post(f"/api/jobs/{job_id}/steps/s3_plan/retry")
+    wait_for(client, job_id)
+    assert len(calls) == 2
+
+
+def test_api_errors_become_clear_step_errors(monkeypatch):
+    import anthropic
+    import httpx
+
+    from app.agents import claude
+    from app.engine.context import StepError
+
+    def raising(exc):
+        class Stream:
+            def __enter__(self):
+                raise exc
+
+            def __exit__(self, *a):
+                return False
+
+        class Client:
+            def __init__(self, **kw):
+                self.messages = type("M", (), {"stream": lambda self, **kw: Stream()})()
+
+        return Client
+
+    resp = lambda code: httpx.Response(code, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))  # noqa: E731
+    cases = [
+        (anthropic.BadRequestError("Your credit balance is too low to access the Anthropic API.", response=resp(400), body=None), "Add credits"),
+        (anthropic.RateLimitError("slow down", response=resp(429), body=None), "rate limiting"),
+        (anthropic.InternalServerError("overloaded", response=resp(529), body=None), "unavailable"),
+        (anthropic.PermissionDeniedError("no", response=resp(403), body=None), "HTTP 403"),
+    ]
+    for exc, text in cases:
+        monkeypatch.setattr(anthropic, "Anthropic", raising(exc))
+        with pytest.raises(StepError, match=text):
+            claude._call("claude-opus-5-5", "sys", [{"role": "user", "content": "hi"}], 100)

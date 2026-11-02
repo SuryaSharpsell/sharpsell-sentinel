@@ -4,10 +4,13 @@
 - Output must be JSON matching a pydantic model. Invalid output gets one retry with the
   validation error; a second failure raises StepError and saves the raw output.
 - Every call is logged to the llm_calls table.
+- With `cache=` (a path from `cache_file`), a valid reply is saved and reused by the next call with the same
+  model, prompt version and input, so retrying a failed step doesn't pay again for parts that finished.
 - Tests (and offline demos) set a fake responder with `set_fake_responder`.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -45,6 +48,14 @@ def load_prompt(name: str) -> tuple[str, str]:
         body = body.replace(f"{{{{include:{inc}}}}}", inc_text.strip())
         version += f"+{inc_version}"
     return body, version
+
+
+def cache_file(cache_dir: Path, prompt: str, model_kind: str, user: str) -> Path:
+    """Where ask_json(cache=...) keeps the reply for this exact model, prompt version and input."""
+    _, version = load_prompt(prompt)
+    model = get_settings().models[model_kind]
+    key = hashlib.sha256(f"{model}|{version}|{user}".encode()).hexdigest()[:16]
+    return cache_dir / f"cache-{prompt}-{key}.json"
 
 
 def extract_json(text: str) -> Any:
@@ -92,6 +103,18 @@ def _call(model: str, system: str, messages: list[dict], max_tokens: int):
         raise StepError("The Anthropic API key was rejected. Check ANTHROPIC_API_KEY.") from e
     except anthropic.NotFoundError as e:
         raise StepError(f"Model '{model}' not found. Fix the model ID in config.toml [models].") from e
+    except anthropic.RateLimitError as e:
+        raise StepError("The Anthropic API is rate limiting this key, even after retries. Wait a minute, then click Retry.") from e
+    except (anthropic.InternalServerError, anthropic.APIConnectionError, anthropic.APITimeoutError) as e:
+        raise StepError(f"The Anthropic API is unavailable right now ({type(e).__name__}). Click Retry in a few minutes.") from e
+    except anthropic.APIStatusError as e:
+        detail = str(getattr(e, "message", "") or e)
+        if "credit balance" in detail.lower():
+            raise StepError(
+                "Your Anthropic credit balance is too low. Add credits in the Anthropic Console (Plans & Billing), "
+                "then click Retry. Parts that already finished are kept and not paid for again."
+            ) from e
+        raise StepError(f"The Anthropic API refused the request (HTTP {e.status_code}): {detail[:300]}") from e
     text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
     return text, msg.usage, msg.stop_reason
 
@@ -107,7 +130,13 @@ def ask_json(
     images: list[Path] | None = None,
     max_tokens: int = 16000,
     raw_dir: Path | None = None,
+    cache: Path | None = None,
 ) -> T:
+    if cache is not None and cache.exists():
+        try:
+            return schema.model_validate_json(cache.read_text())
+        except ValidationError:
+            cache.unlink()  # schema changed since it was saved: ask again
     settings = get_settings()
     model = settings.models[model_kind]
     system, version = load_prompt(prompt)
@@ -149,6 +178,9 @@ def ask_json(
                 raise ValueError("The reply was cut off (max_tokens). Shorten the input or raise max_tokens.")
             parsed = schema.model_validate(extract_json(raw))
             _log(job_id, step_key, model, version, usage, ms, True)
+            if cache is not None:
+                cache.parent.mkdir(parents=True, exist_ok=True)
+                cache.write_text(parsed.model_dump_json())
             return parsed
         except (ValueError, ValidationError, json.JSONDecodeError) as e:
             last_err = str(e)[:2000]

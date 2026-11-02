@@ -8,12 +8,11 @@ Answered gaps are kept across retries.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 
 from sqlmodel import delete, select
 
-from app.agents.claude import ask_json, load_prompt
+from app.agents.claude import ask_json, cache_file
 from app.agents.schemas import GapItem, MergePlan, ReqItem, RequirementsOut
 from app.db import session
 from app.db.models import PrdGap, Requirement, Screen
@@ -23,12 +22,6 @@ from app.parsers.prd import chunk_sections, split_sections
 
 
 PART_MAX_TOKENS = 32000  # a dense PRD part can list 60+ requirements
-
-
-def part_key(model: str, user: str) -> str:
-    """Cache key for one PRD part: model, prompt version and the exact input."""
-    _, version = load_prompt("s2_requirements")
-    return hashlib.sha256(f"{model}|{version}|{user}".encode()).hexdigest()[:16]
 
 
 def merge_input(c: RequirementsOut) -> str:
@@ -135,17 +128,12 @@ def _run(ctx: StepContext) -> StepResult:
         ctx.progress(f"Reading PRD part {i} of {total}", i - 1, total)
         body = "\n\n".join(f"[Section reference: {sec.ref}]\n{sec.text}" for sec in chunk)
         user = f"{screens}\n\n{answers}\n\nPRD part {i} of {total}:\n\n{body}".strip()
-        cache = raw_dir / f"s2_part-{part_key(ctx.settings.models['plan'], user)}.json"
-        if cache.exists():
-            out = RequirementsOut.model_validate_json(cache.read_text())
-            reused = " (reused from the last run: this part of the PRD didn't change)"
-        else:
-            out = ask_json(
-                job_id=ctx.job_id, step_key=ctx.step_key, model_kind="plan", prompt="s2_requirements",
-                user=user, schema=RequirementsOut, raw_dir=raw_dir, max_tokens=PART_MAX_TOKENS,
-            )
-            cache.write_text(out.model_dump_json())
-            reused = ""
+        cache = cache_file(raw_dir, "s2_requirements", "plan", user)
+        reused = " (reused from the last run: this part of the PRD didn't change)" if cache.exists() else ""
+        out = ask_json(
+            job_id=ctx.job_id, step_key=ctx.step_key, model_kind="plan", prompt="s2_requirements",
+            user=user, schema=RequirementsOut, raw_dir=raw_dir, max_tokens=PART_MAX_TOKENS, cache=cache,
+        )
         collected.requirements.extend(out.requirements)
         collected.gaps.extend(out.gaps)
         ctx.log(f"Part {i} of {total}: {len(out.requirements)} requirement(s), {len(out.gaps)} gap(s){reused}")

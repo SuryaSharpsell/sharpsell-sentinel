@@ -3,16 +3,20 @@
 Requirements go to the AI a few at a time (prompt s3_plan, which includes rubric.md). Uploaded cases the
 batches didn't use go through one more call (s3_uploaded) so none are lost. Code check: every requirement
 has at least one case (one fill-in call for any that don't), and every case has a type and reason (schema).
+
+Each AI reply is cached until the plan is saved, so retrying after a failure (e.g. out of API credits) only pays
+for the parts that didn't finish. The cache is cleared on success, so Regenerate writes a fresh plan.
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import re
+import shutil
 
 from sqlmodel import select
 
-from app.agents.claude import ask_json
+from app.agents.claude import ask_json, cache_file
 from app.agents.schemas import CaseItem, PlanOut
 from app.db import session
 from app.db.models import PrdGap, Requirement
@@ -83,11 +87,19 @@ def _uploaded_block(cases: list[dict], full: bool = False) -> str:
     return "\n".join(lines)
 
 
-def _ask(ctx: StepContext, prompt: str, user: str) -> PlanOut:
-    return ask_json(
+def _cache_dir(ctx: StepContext):
+    return ctx.job_dir / "artifacts" / "ai" / "s3_cache"
+
+
+def _ask(ctx: StepContext, prompt: str, user: str) -> tuple[PlanOut, bool]:
+    """Returns (reply, reused from cache)."""
+    cache = cache_file(_cache_dir(ctx), prompt, "plan", user)
+    reused = cache.exists()
+    out = ask_json(
         job_id=ctx.job_id, step_key=ctx.step_key, model_kind="plan", prompt=prompt, user=user,
-        schema=PlanOut, max_tokens=MAX_TOKENS, raw_dir=ctx.artifacts_dir("ai"),
+        schema=PlanOut, max_tokens=MAX_TOKENS, raw_dir=ctx.artifacts_dir("ai"), cache=cache,
     )
+    return out, reused
 
 
 def _run(ctx: StepContext) -> StepResult:
@@ -119,10 +131,11 @@ def _run(ctx: StepContext) -> StepResult:
     for i, batch in enumerate(batches, start=1):
         ctx.check_cancel()
         ctx.progress(f"Writing cases for {batch[0].req_id} to {batch[-1].req_id}", i - 1, total)
-        out = _ask(ctx, "s3_plan", f"{context}\n\nRequirements to cover in this part ({i} of {len(batches)}):\n\n{_req_block(batch)}")
+        out, reused = _ask(ctx, "s3_plan", f"{context}\n\nRequirements to cover in this part ({i} of {len(batches)}):\n\n{_req_block(batch)}")
         collected.extend(out.cases)
         dropped.update({d.id: d.reason for d in out.dropped_uploaded if d.id in uploaded_ids})
-        ctx.log(f"Part {i} of {len(batches)}: {len(out.cases)} case(s) for {batch[0].req_id} to {batch[-1].req_id}")
+        ctx.log(f"Part {i} of {len(batches)}: {len(out.cases)} case(s) for {batch[0].req_id} to {batch[-1].req_id}"
+                + (" (reused from the last run)" if reused else ""))
 
     # Uploaded cases no batch used: one more pass so the team's own cases aren't lost
     used = {c.from_uploaded for c in collected if c.from_uploaded}
@@ -131,7 +144,7 @@ def _run(ctx: StepContext) -> StepResult:
         ctx.check_cancel()
         ctx.progress(f"Placing {len(leftover)} uploaded case(s) the plan didn't use yet", total - 1, total)
         req_list = "\n".join(f"- {r.req_id}: {r.title}" for r in reqs)
-        out = _ask(ctx, "s3_uploaded", f"Requirements:\n{req_list}\n\nUploaded test cases to place:\n{_uploaded_block(leftover, full=True)}")
+        out, _ = _ask(ctx, "s3_uploaded", f"Requirements:\n{req_list}\n\nUploaded test cases to place:\n{_uploaded_block(leftover, full=True)}")
         collected.extend(out.cases)
         dropped.update({d.id: d.reason for d in out.dropped_uploaded if d.id in uploaded_ids})
         ctx.log(f"Uploaded cases: {len(out.cases)} added to the plan, {len(out.dropped_uploaded)} dropped as duplicates")
@@ -144,7 +157,7 @@ def _run(ctx: StepContext) -> StepResult:
         ctx.check_cancel()
         ctx.warn(f"No case yet for {', '.join(uncovered)}; asking the AI to cover them")
         missing = [r for r in reqs if r.req_id in uncovered]
-        out = _ask(ctx, "s3_plan", f"{context}\n\nThese requirements still have no test case. Cover each one:\n\n{_req_block(missing)}")
+        out, _ = _ask(ctx, "s3_plan", f"{context}\n\nThese requirements still have no test case. Cover each one:\n\n{_req_block(missing)}")
         collected.extend(out.cases)
         uncovered = _uncovered(collected, reqs)
         if uncovered:
@@ -171,6 +184,7 @@ def _run(ctx: StepContext) -> StepResult:
     n_up = sum(1 for _, _, s in rows if s)
     note = f"AI plan from {len(reqs)} requirements" + (f" and {n_up} uploaded cases" if uploaded else "")
     v = versions.create_version(ctx.job_id, "ai", note, rows)
+    shutil.rmtree(_cache_dir(ctx), ignore_errors=True)  # saved: the next run (Regenerate) asks the AI afresh
     (ctx.artifacts_dir() / f"plan_v{v.version_no}.json").write_text(json.dumps(
         {"version": v.version_no, "cases": [{"tc_id": t, **f, "source_tc_id": s} for t, f, s in rows],
          "dropped_uploaded": dropped}, indent=2))
