@@ -6,17 +6,19 @@ import json
 import subprocess
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from sqlmodel import select
 
-from app.api.jobs import _get_job
+from app.api.jobs import _get_job, _save_upload
 from app.config import get_settings
 from app.db import session
-from app.db.models import Run, RunResult
+from app.db.models import Input, Run, RunResult
 from app.maestro import devices
 from app.maestro.flows import list_flows
-from app.maestro.runner import app_id_for, build_for, maestro_bin, run_dir, runs
+from app.events import bus
+from app.maestro.runner import _builds, app_id_for, build_for, maestro_bin, runs
+from app.parsers import builds as builds_parser
 
 router = APIRouter(prefix="/api")
 _studio: dict[str, subprocess.Popen] = {}
@@ -170,7 +172,51 @@ def result_screenshot(result_id: int):
 @router.get("/jobs/{job_id}/builds")
 def job_builds(job_id: str):
     job = _get_job(job_id)
-    return {p: {"app_id": app_id_for(job, p), "has_build": build_for(job_id, p) is not None} for p in ("ios", "android")}
+    info = _builds(job_id)
+    return {p: {"app_id": app_id_for(job, p), "has_build": build_for(job_id, p) is not None,
+                "file": (info.get(p) or {}).get("file"), "version": (info.get(p) or {}).get("version")}
+            for p in ("ios", "android")}
+
+
+@router.post("/jobs/{job_id}/builds")
+async def add_build(job_id: str, file: UploadFile = File(...)):
+    """Adds or replaces the job's APK or iOS simulator .app (zipped) without re-running step 1."""
+    job = _get_job(job_id)
+    name = (file.filename or "").lower()
+    kind = "apk" if name.endswith(".apk") else "ios_app" if name.endswith((".zip", ".ipa")) else None
+    if not kind:
+        raise HTTPException(400, "Upload an Android .apk or a zipped iOS simulator .app")
+    inp = await _save_upload(job_id, kind, file)
+    art = get_settings().job_dir(job_id) / "artifacts"
+    try:
+        if kind == "apk":
+            info = builds_parser.read_apk(Path(inp.path))
+        else:
+            import shutil
+
+            shutil.rmtree(art / "ios_app", ignore_errors=True)  # the old .app must not be installed by mistake
+            info = builds_parser.read_ios_app(Path(inp.path), art / "ios_app")
+    except builds_parser.BuildError as e:
+        Path(inp.path).unlink(missing_ok=True)
+        raise HTTPException(400, str(e)) from e
+    with session() as s:
+        for old in s.exec(select(Input).where(Input.job_id == job_id, Input.kind == kind)).all():
+            s.delete(old)
+        s.add(inp)
+        s.commit()
+    rows = [b for b in _builds(job_id).values() if b.get("platform") != info.platform]
+    rows.append({"platform": info.platform, "file": file.filename, "app_id": info.app_id, "version": info.version, "note": info.note})
+    art.mkdir(parents=True, exist_ok=True)
+    (art / "builds.json").write_text(json.dumps(rows, indent=2))
+    label = "Android" if info.platform == "android" else "iOS"
+    keys = ["common", "standalone"] if job.app == "both" else [job.app]
+    allowed = {i for k in keys if k in get_settings().apps for i in get_settings().apps[k].ids}
+    warn = bool(info.app_id and allowed and info.app_id not in allowed)
+    msg = f"{label} build added: {file.filename}" + (f", app ID {info.app_id}" if info.app_id else "") + (
+        f", version {info.version}" if info.version else "")
+    bus.emit(job_id, "log", msg + (". This app ID is not in config.toml for this app." if warn else ""),
+             level="warn" if warn or info.note else "info", data={"build": rows[-1]})
+    return {"platform": info.platform, "app_id": info.app_id, "version": info.version, "note": info.note, "warning": warn}
 
 
 @router.post("/tools/maestro-studio")

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api, type Flow, type Platform } from "../api/client";
 import { ErrorNote, Spinner } from "./ui";
@@ -60,6 +60,18 @@ export function RunPanel({ jobId, flows }: { jobId: string; flows: Flow[] }) {
     },
   });
   const studio = useMutation({ mutationFn: api.maestroStudio, onSuccess: (r) => setNote(r.message) });
+  const buildInput = useRef<HTMLInputElement>(null);
+  const addBuild = useMutation({
+    mutationFn: (f: File) => api.addBuild(jobId, f),
+    onSuccess: (r) => {
+      setNote(
+        r.note ??
+          `Build added${r.app_id ? `: ${r.app_id}` : ""}${r.version ? ` ${r.version}` : ""}` +
+            (r.warning ? ". This app ID is not listed in config.toml for this app." : ""),
+      );
+      qc.invalidateQueries({ queryKey: ["builds", jobId] });
+    },
+  });
 
   const build = platform !== "web" ? builds?.[platform] : undefined;
   const canRun = (platform === "web" || !!deviceId) && (mode === "default" || chosen.length > 0) && !run.isPending;
@@ -111,6 +123,27 @@ export function RunPanel({ jobId, flows }: { jobId: string; flows: Flow[] }) {
             <div className="mt-2 space-y-1 text-xs text-slate-500">
               <p>
                 APP_ID: <span className="font-mono text-slate-700">{build.app_id || "flow default"}</span>
+              </p>
+              <p>
+                {build.has_build ? (
+                  <>Build: <span className="text-slate-700">{build.file}</span>{build.version && ` · ${build.version}`} · </>
+                ) : (
+                  <>No {platform === "ios" ? "iOS simulator build" : "APK"} in this job, so the app already on the device is tested. </>
+                )}
+                <button className="text-indigo-600 hover:underline" disabled={addBuild.isPending} onClick={() => buildInput.current?.click()}>
+                  {addBuild.isPending ? "Uploading…" : build.has_build ? "Replace" : `Add ${platform === "ios" ? "iOS .app (zipped)" : "APK"}`}
+                </button>
+                <input
+                  ref={buildInput}
+                  type="file"
+                  className="hidden"
+                  accept={platform === "ios" ? ".zip" : ".apk"}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) addBuild.mutate(f);
+                    e.target.value = "";
+                  }}
+                />
               </p>
               {build.has_build && (
                 <label className="flex items-center gap-1.5">
@@ -174,7 +207,7 @@ export function RunPanel({ jobId, flows }: { jobId: string; flows: Flow[] }) {
       <button className="btn-primary w-full" disabled={!canRun} onClick={() => run.mutate()}>
         {run.isPending && <Spinner />} Run {mode === "pick" ? `${chosen.length} flow${chosen.length === 1 ? "" : "s"}` : "suite"}
       </button>
-      <ErrorNote error={run.error || boot.error || studio.error} />
+      <ErrorNote error={run.error || boot.error || studio.error || addBuild.error} />
       {note && <p className="text-xs text-slate-500">{note}</p>}
     </div>
   );

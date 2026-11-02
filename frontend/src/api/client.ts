@@ -285,7 +285,14 @@ export const api = {
   bootDevice: (platform: Platform, id: string) => request<{ message: string }>("/api/devices/boot", json("POST", { platform, id })),
   flows: (id: string) => request<{ suite: string; exists: boolean; flows: Flow[] }>(`/api/jobs/${id}/flows`),
   flowYaml: (file: string) => request<{ file: string; yaml: string }>(`/api/flows/${file}`),
-  builds: (id: string) => request<Record<"ios" | "android", { app_id: string; has_build: boolean }>>(`/api/jobs/${id}/builds`),
+  builds: (id: string) =>
+    request<Record<"ios" | "android", { app_id: string; has_build: boolean; file: string | null; version: string | null }>>(`/api/jobs/${id}/builds`),
+  addBuild: (id: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<{ platform: string; app_id: string | null; version: string | null; note: string | null; warning: boolean }>(
+      `/api/jobs/${id}/builds`, { method: "POST", body: form });
+  },
   runs: (id: string) => request<Run[]>(`/api/jobs/${id}/runs`),
   run: (runId: number) => request<Run>(`/api/runs/${runId}`),
   startRun: (id: string, body: { platform: Platform; device_id: string; flows: string[]; install_build: boolean; headless: boolean }) =>

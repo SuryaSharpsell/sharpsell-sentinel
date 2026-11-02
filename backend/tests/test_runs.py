@@ -180,3 +180,34 @@ def test_summary_lines_and_maestro_log_errors(tmp_path):
                    "\tat maestro.android.AndroidDeviceConnection.onGrpcDeath(AndroidDeviceConnection.kt:319)\n")
     msg = maestro_log_error(log)
     assert msg.startswith("maestro.android.DeviceServerDiedException") and "driver could not start" in msg
+
+
+def test_add_or_replace_a_build_on_an_existing_job(client, sample_pdf, ios_app_zip, tmp_path):
+    import plistlib
+    import zipfile
+
+    job_id = make_job(client, sample_pdf)
+    wait_for(client, job_id)
+    assert client.get(f"/api/jobs/{job_id}/builds").json()["ios"]["has_build"] is False
+    r = client.post(f"/api/jobs/{job_id}/builds", files={"file": ("Runner.app.zip", ios_app_zip.read_bytes(), "application/zip")})
+    assert r.status_code == 200, r.text
+    assert r.json()["app_id"] == "com.sharpsell.sharpsellapp.dev" and not r.json()["warning"]
+    b = client.get(f"/api/jobs/{job_id}/builds").json()["ios"]
+    assert b["has_build"] and b["file"] == "Runner.app.zip" and b["version"] == "5.2.0"
+
+    newer = tmp_path / "Runner2.zip"
+    with zipfile.ZipFile(newer, "w") as z:
+        z.writestr("Other.app/Info.plist", plistlib.dumps({"CFBundleIdentifier": "com.example.other", "CFBundleShortVersionString": "6.0"}))
+    r = client.post(f"/api/jobs/{job_id}/builds", files={"file": ("Runner2.zip", newer.read_bytes(), "application/zip")})
+    assert r.json()["warning"]  # not one of this app's IDs
+    b = client.get(f"/api/jobs/{job_id}/builds").json()["ios"]
+    assert b["version"] == "6.0" and b["app_id"] == "com.example.other"
+    from app.maestro.runner import build_for
+
+    path, _ = build_for(job_id, "ios")
+    assert path.name == "Other.app"  # the old .app was removed
+    kinds = [i["kind"] for i in client.get(f"/api/jobs/{job_id}").json()["inputs"]]
+    assert kinds.count("ios_app") == 1
+    assert client.post(f"/api/jobs/{job_id}/builds", files={"file": ("notes.txt", b"x", "text/plain")}).status_code == 400
+    bad = client.post(f"/api/jobs/{job_id}/builds", files={"file": ("broken.zip", b"not a zip", "application/zip")})
+    assert bad.status_code == 400
