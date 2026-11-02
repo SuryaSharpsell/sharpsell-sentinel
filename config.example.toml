@@ -32,6 +32,27 @@ web_screen_size = "1440x900"
 # Git branch step 9 starts testpilot/<feature> from ("" = the app repo's current HEAD commit)
 base_branch = ""
 
+# Which AI does each kind of work: "claude" (Anthropic API) or "local" (a model on this Mac).
+# plan = requirements and test plans (steps 2-3), write = element IDs, writing and fixing flows (steps 5-7),
+# fast = column mapping and failure labels. A job can switch all three at once (job page, "AI" menu).
+[ai]
+plan = "claude"
+write = "claude"
+fast = "claude"
+
+# A local model server with an OpenAI-compatible API. Ollama (default), LM Studio (http://127.0.0.1:1234/v1),
+# llama.cpp's llama-server or mlx_lm.server all work. Nothing leaves the Mac.
+[local]
+base_url = "http://127.0.0.1:11434/v1"
+api_key_env = ""          # only for servers that need a key; name of the env var holding it
+vision = false            # true if the write model reads images (then step 7 fixes also get the failure screenshot)
+timeout = 900             # seconds per request
+
+[local.models]            # `ollama pull <name>` each one first
+plan = "qwen3:30b"
+write = "qwen3-coder:30b"
+fast = "qwen3:30b"
+
 # Steps 5-7: element IDs, writing flows and verifying them (M5).
 [flows]
 code_path = ""            # app-repo folder with the feature's code, e.g. "sharpsell/lib/smartsell/features/commwiz/share_flow" ("" = whole repo)

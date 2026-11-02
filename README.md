@@ -47,6 +47,28 @@ export NOTION_TOKEN=ntn_...                          # optional, for PRDs in Not
 
 For runs: Maestro CLI (`curl -Ls https://get.maestro.mobile.dev | bash`, the version in `config.toml [maestro]`), Xcode with an iOS Simulator, Android Studio with an AVD. Test Pilot finds `adb`, `emulator` and `aapt2` in the Android SDK folder (`~/Library/Android/sdk` or `ANDROID_HOME`) without PATH changes. QA login values for flows (`LOGIN_EMAIL`, `LOGIN_OTP`) can go in `.env`; they are passed to Maestro with `-e`.
 
+### Claude or a local model
+
+Each job uses Claude (Anthropic API) or a local model on this Mac, picked on **New job** or any time on the job page (**AI** menu, next to the title; it applies from the next AI call, so you can switch after a step fails on credits and click Retry). "Config default" follows `[ai]` in `config.toml`, where each kind of work can go its own way, e.g. Claude for the plan and local for flows:
+
+```toml
+[ai]
+plan = "claude"   # requirements and test plans (steps 2-3)
+write = "local"   # element IDs, writing and fixing flows (steps 5-7)
+fast = "local"    # column mapping, failure labels
+```
+
+The local model is any server with an OpenAI-compatible API (`[local] base_url`): Ollama by default, or LM Studio, llama.cpp's `llama-server`, `mlx_lm.server`. Nothing leaves the Mac. Setup with Ollama:
+
+```bash
+ollama pull qwen3-coder:30b   # writing and fixing flows: tool calling and YAML (18.6 GB)
+ollama pull qwen3:30b         # requirements, plans, small tasks (18.6 GB)
+```
+
+Then in the Ollama app set **Settings → Context length** to 32k or more (or start it with `OLLAMA_CONTEXT_LENGTH=32768 ollama serve`). Ollama's default is too small for PRD sections and test plans and it cuts long prompts without an error; Test Pilot notices and tells you. Local calls show in `llm_calls` as `local:<model>`.
+
+What to expect: on a 48 GB M4 Pro these 30B mixture-of-experts models are fast enough, but both can't stay loaded with a large context, so Ollama swaps them between steps (a short pause). To avoid that, set all three `[local.models]` to `qwen3-coder:30b`. Plans from a local model are noticeably less thorough than Claude Opus; flows need more fix rounds than with Sonnet. A practical mix: Claude for steps 2-3 (a few calls per feature), local for steps 5-7 (the many calls). `gpt-oss:20b` (13.8 GB) is a lighter alternative; for step 7 fixes that also read the failure screenshot, use a vision model such as `qwen3-vl:30b` as the write model and set `[local] vision = true`.
+
 ### PRDs in Notion
 
 1. Notion → Settings → Connections → **Develop or manage integrations** → New integration (type Internal, capability **Read content** only). Copy its secret into `NOTION_TOKEN`.
@@ -106,10 +128,11 @@ backend/app/
   agents/claude.py        Claude wrapper: JSON schema check, one retry, token logging, {{include:x}} in prompts;
                           run_agent = tool-use loop for steps 6-7 (each turn logged)
   agents/prompts/         one .md prompt per AI step (versioned); rubric.md = manual vs automation rubric
+  agents/local.py         local models through an OpenAI-compatible API (Ollama, LM Studio, llama.cpp, MLX)
   agents/fake.py          offline stand-in for Claude (TESTPILOT_FAKE_AI=1, tests)
   parsers/                prd, notion, figma, testcases, builds
   db/models.py            SQLite tables
-backend/tests/            pytest (58 tests: fake AI, Figma, Notion, a fake `maestro` and a throwaway app repo)
+backend/tests/            pytest (63 tests: fake AI, Figma, Notion, a fake `maestro` and a throwaway app repo)
 frontend/src/             React + Vite + Tailwind
 data/                     jobs (uploads, artifacts, runs), worktrees, testpilot.db (gitignored)
 ```

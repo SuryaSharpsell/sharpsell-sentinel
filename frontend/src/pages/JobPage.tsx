@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
-import { api, type Job } from "../api/client";
+import { api, type AiProvider, type Job } from "../api/client";
 import { useJobLive } from "../api/live";
 import { ActivityLog } from "../components/ActivityLog";
+import { AiPicker } from "../components/AiPicker";
 import { GapsPanel } from "../components/GapsPanel";
 import { StepTracker } from "../components/StepTracker";
 import JobFlows from "./JobFlows";
@@ -25,6 +26,10 @@ export default function JobPage() {
   });
   const cancel = useMutation({
     mutationFn: () => api.cancel(id),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["job", id] }),
+  });
+  const setAi = useMutation({
+    mutationFn: (v: AiProvider | null) => api.setJobAi(id, v),
     onSettled: () => qc.invalidateQueries({ queryKey: ["job", id] }),
   });
 
@@ -53,6 +58,14 @@ export default function JobPage() {
           <div className="flex items-center gap-3">
             <h1 className="text-2xl font-semibold tracking-tight">{job.name}</h1>
             <StatusBadge status={job.status} />
+          </div>
+          <div className="mt-1.5 flex flex-wrap items-start gap-x-2 gap-y-1">
+            <span className="pt-1 text-xs text-slate-500">AI</span>
+            <AiPicker compact value={job.ai.choice} onChange={(v) => setAi.mutate(v)} disabled={setAi.isPending} />
+            <span className="pt-1 text-xs text-slate-400" title="Plan model / flow model">
+              {job.ai.models.plan === job.ai.models.write ? job.ai.models.write : `${job.ai.models.plan} / ${job.ai.models.write}`}
+              {job.running && " · applies from the next AI call"}
+            </span>
           </div>
           <p className="mt-1 text-sm text-slate-500">
             {job.feature_key} · {APP_LABELS[job.app] ?? job.app} · {job.environment.toUpperCase()}

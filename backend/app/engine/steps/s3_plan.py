@@ -93,7 +93,7 @@ def _cache_dir(ctx: StepContext):
 
 def _ask(ctx: StepContext, prompt: str, user: str) -> tuple[PlanOut, bool]:
     """Returns (reply, reused from cache)."""
-    cache = cache_file(_cache_dir(ctx), prompt, "plan", user)
+    cache = cache_file(_cache_dir(ctx), prompt, "plan", user, ctx.job_id)
     reused = cache.exists()
     out = ask_json(
         job_id=ctx.job_id, step_key=ctx.step_key, model_kind="plan", prompt=prompt, user=user,

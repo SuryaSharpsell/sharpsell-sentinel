@@ -32,6 +32,23 @@ export interface Job {
   counts?: { requirements: number; open_gaps: number; screens: number };
   ai_usage?: { calls: number; input_tokens: number; output_tokens: number };
   plan?: { version: number; source: string; approved: boolean; cases: number } | null;
+  ai: JobAi;
+}
+
+export type AiProvider = "claude" | "local";
+export type ModelKind = "plan" | "write" | "fast";
+
+export interface JobAi {
+  choice: AiProvider | null; // null = config [ai] per kind
+  routing: Record<ModelKind, AiProvider>;
+  models: Record<ModelKind, string>;
+}
+
+export interface AiStatus {
+  claude_key: boolean;
+  claude_models: Record<ModelKind, string>;
+  routing: Record<ModelKind, AiProvider>;
+  local: { base_url: string; reachable: boolean; installed: string[]; configured: Record<ModelKind, string>; missing: string[]; vision: boolean };
 }
 
 export interface JobEvent {
@@ -370,6 +387,8 @@ export const api = {
     request<Run>(`/api/jobs/${id}/runs`, json("POST", body)),
   cancelRun: (runId: number) => request<{ ok: boolean }>(`/api/runs/${runId}/cancel`, { method: "POST" }),
   maestroStudio: () => request<{ ok: boolean; message: string }>("/api/tools/maestro-studio", { method: "POST" }),
+  aiStatus: () => request<AiStatus>("/api/ai/status"),
+  setJobAi: (id: string, provider: AiProvider | null) => request<JobAi>(`/api/jobs/${id}/ai`, json("PATCH", { provider })),
   ids: (id: string) => request<IdContract>(`/api/jobs/${id}/ids`),
   idPatchUrl: (id: string) => `/api/jobs/${id}/ids/patch`,
   setCodePath: (id: string, code_path: string | null) =>

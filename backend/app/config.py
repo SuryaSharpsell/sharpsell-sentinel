@@ -40,6 +40,12 @@ class Settings:
     flows_max_cases: int = 10
     flows_tries: int = 5  # step 7: failed runs (each followed by a fix) before a platform is blocked
     flows_passes: int = 3  # step 7: passes in a row that make a flow passed
+    ai_routing: dict[str, str] = field(default_factory=lambda: {"plan": "claude", "write": "claude", "fast": "claude"})
+    local_base_url: str = "http://127.0.0.1:11434/v1"  # any OpenAI-compatible server: Ollama, LM Studio, llama.cpp, MLX
+    local_api_key_env: str = ""
+    local_models: dict[str, str] = field(default_factory=dict)  # model kind -> local model name
+    local_vision: bool = False  # the local write model accepts images (step 7 screenshots)
+    local_timeout: int = 900  # seconds per request; local models are slow on long prompts
 
     @property
     def maestro_dir(self) -> Path:
@@ -61,6 +67,10 @@ class Settings:
     @property
     def figma_token(self) -> str | None:
         return os.environ.get(self.figma_token_env) or None
+
+    @property
+    def local_api_key(self) -> str | None:
+        return os.environ.get(self.local_api_key_env) if self.local_api_key_env else None
 
     @property
     def notion_token(self) -> str | None:
@@ -113,4 +123,12 @@ def get_settings() -> Settings:
         flows_max_cases=int(raw.get("flows", {}).get("max_cases", 10)),
         flows_tries=int(raw.get("flows", {}).get("tries", 5)),
         flows_passes=int(raw.get("flows", {}).get("passes", 3)),
+        ai_routing={"plan": "claude", "write": "claude", "fast": "claude",
+                    **{k: str(v).strip().lower() for k, v in raw.get("ai", {}).items() if k in ("plan", "write", "fast")}},
+        local_base_url=str(raw.get("local", {}).get("base_url", "http://127.0.0.1:11434/v1")).rstrip("/"),
+        local_api_key_env=str(raw.get("local", {}).get("api_key_env", "")),
+        local_models={"plan": "qwen3:30b", "write": "qwen3-coder:30b", "fast": "qwen3:30b",
+                      **{k: str(v) for k, v in raw.get("local", {}).get("models", {}).items()}},
+        local_vision=bool(raw.get("local", {}).get("vision", False)),
+        local_timeout=int(raw.get("local", {}).get("timeout", 900)),
     )

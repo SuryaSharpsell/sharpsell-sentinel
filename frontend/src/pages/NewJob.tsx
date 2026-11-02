@@ -1,7 +1,8 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
-import { api } from "../api/client";
+import { api, type AiProvider } from "../api/client";
+import { AiPicker } from "../components/AiPicker";
 import { FilePick } from "../components/FilePick";
 import { ErrorNote, Spinner } from "../components/ui";
 import { SetupChecks } from "./Home";
@@ -19,6 +20,7 @@ export default function NewJob() {
   const [figmaLinks, setFigmaLinks] = useState("");
   const [prdLinks, setPrdLinks] = useState("");
   const [webUrl, setWebUrl] = useState("");
+  const [ai, setAi] = useState<AiProvider | null>(null);
   const [prd, setPrd] = useState<File[]>([]);
   const [pngs, setPngs] = useState<File[]>([]);
   const [cases, setCases] = useState<File[]>([]);
@@ -42,6 +44,7 @@ export default function NewJob() {
       f.append("figma_links", figmaLinks);
       f.append("prd_links", prdLinks);
       f.append("web_url", webUrl);
+      f.append("ai_provider", ai ?? "");
       prd.forEach((p) => f.append("prd", p));
       pngs.forEach((p) => f.append("figma_pngs", p));
       if (cases[0]) f.append("testcases", cases[0]);
@@ -131,6 +134,13 @@ export default function NewJob() {
             <p className="hint">Prod is blocked for test runs.</p>
           </div>
         </div>
+        {!dryRun && (
+          <div>
+            <label className="label">AI</label>
+            <AiPicker value={ai} onChange={setAi} />
+            <p className="hint">Claude gives the best plans; a local model costs nothing per call but is slower and less thorough. You can switch on the job page any time, e.g. after a step fails.</p>
+          </div>
+        )}
       </section>
 
       <section className="card mt-4 space-y-4 p-5">

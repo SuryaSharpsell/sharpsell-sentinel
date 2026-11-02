@@ -84,7 +84,7 @@ def _run(ctx: StepContext) -> StepResult:
         user = f"{context}\n\nTest cases ({n} of {len(batches)}):\n\n" + "\n\n".join(_case_block(c) for c in batch)
         out = ask_json(job_id=ctx.job_id, step_key=ctx.step_key, model_kind="write", prompt="s5_ids", user=user,
                        schema=IdsOut, max_tokens=MAX_TOKENS, raw_dir=ctx.artifacts_dir("ai"),
-                       cache=cache_file(cache_dir, "s5_ids", "write", user))
+                       cache=cache_file(cache_dir, "s5_ids", "write", user, ctx.job_id))
         for ce in out.cases:
             if ce.tc_id in {c["tc_id"] for c in batch} and ce.elements:
                 found[ce.tc_id] = ce.elements

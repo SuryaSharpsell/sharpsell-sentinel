@@ -28,6 +28,7 @@ class Job(SQLModel, table=True):
     name: str
     feature_key: str  # e.g. "CW" -> REQ-CW-01, TC-CW-001
     code_path: str | None = None  # app-repo folder with this feature's code (step 5); None = config [flows] code_path
+    ai_provider: str | None = None  # claude | local for every AI call of this job; None = config [ai] per kind
     app: str  # common | standalone | both
     environment: str
     dry_run: bool = False

@@ -99,6 +99,7 @@ def _job_out(job: Job, with_details: bool = False) -> dict:
         "current_step_label": BY_KEY[job.current_step].label if job.current_step in BY_KEY else None,
         "created_at": job.created_at.isoformat(), "updated_at": job.updated_at.isoformat(),
         "running": pipeline.is_running(job.id),
+        "ai": _ai_out(job),
     }
     if with_details:
         with session() as s:
@@ -152,7 +153,43 @@ def meta():
             **_maestro_checks(s),
         },
         "models": s.models,
+        "ai": {"routing": s.ai_routing, "local_models": s.local_models, "local_base_url": s.local_base_url},
     }
+
+
+AI_CHOICES = ("claude", "local")
+
+
+def _ai_out(job: Job) -> dict:
+    s = get_settings()
+    routing = {k: job.ai_provider or v for k, v in s.ai_routing.items()}
+    return {"choice": job.ai_provider, "routing": routing,
+            "models": {k: (s.local_models.get(k, "") if p == "local" else s.models[k]) for k, p in routing.items()}}
+
+
+@router.get("/ai/status")
+def ai_status():
+    from app.agents import local
+
+    s = get_settings()
+    return {"claude_key": bool(s.anthropic_api_key), "claude_models": s.models, "routing": s.ai_routing,
+            "local": local.status()}
+
+
+@router.patch("/jobs/{job_id}/ai")
+def set_job_ai(job_id: str, body: dict):
+    provider = body.get("provider") or None
+    if provider is not None and provider not in AI_CHOICES:
+        raise HTTPException(400, "provider must be claude, local or null (config default)")
+    with session() as s:
+        job = s.get(Job, job_id)
+        if job is None:
+            raise HTTPException(404, "Job not found")
+        job.ai_provider = provider
+        s.add(job)
+        s.commit()
+        s.refresh(job)
+    return _ai_out(job)
 
 
 # ------------------------------------------------------------------ jobs
@@ -166,6 +203,7 @@ async def create_job(
     figma_links: str = Form(""),
     prd_links: str = Form(""),
     web_url: str = Form(""),
+    ai_provider: str = Form(""),
     prd: list[UploadFile] = File(default_factory=list),
     figma_pngs: list[UploadFile] = File(default_factory=list),
     testcases: UploadFile | None = File(None),
@@ -215,7 +253,10 @@ async def create_job(
             except FigmaError as e:
                 raise HTTPException(400, str(e)) from e
 
-    job = Job(name=name, feature_key=feature_key, app=app, environment=environment, dry_run=dry_run)
+    if ai_provider and ai_provider not in AI_CHOICES:
+        raise HTTPException(400, "AI must be claude or local")
+    job = Job(name=name, feature_key=feature_key, app=app, environment=environment, dry_run=dry_run,
+              ai_provider=ai_provider or None)
     inputs: list[Input] = []
     try:
         for p in prds:
