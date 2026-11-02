@@ -33,6 +33,7 @@ class Settings:
     maestro_version: str = ""
     maestro_suite: str = "Maestro"
     maestro_pass_env: list[str] = field(default_factory=lambda: ["LOGIN_EMAIL", "LOGIN_OTP"])
+    maestro_web_screen_size: str = "1440x900"
     git_base_branch: str = ""
 
     @property
@@ -100,5 +101,6 @@ def get_settings() -> Settings:
         maestro_version=str(raw.get("maestro", {}).get("version", "")),
         maestro_suite=raw.get("maestro", {}).get("suite_dir", "Maestro"),
         maestro_pass_env=list(raw.get("maestro", {}).get("pass_env", ["LOGIN_EMAIL", "LOGIN_OTP"])),
+        maestro_web_screen_size=str(raw.get("maestro", {}).get("web_screen_size", "1440x900")),
         git_base_branch=raw.get("maestro", {}).get("base_branch", ""),
     )

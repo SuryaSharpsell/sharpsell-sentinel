@@ -114,6 +114,8 @@ def build_command(run: Run, out: Path, web_url: str | None) -> list[str]:
         cmd += [f"--exclude-tags={run.exclude_tags}"]
     if run.platform == "web":
         cmd += ["-p", "web"] + (["--headless"] if run.headless else [])
+        if st.maestro_web_screen_size:
+            cmd += ["--screen-size", st.maestro_web_screen_size]
     flows = json.loads(run.flows_json or "[]")
     # Nothing picked: the default suite (config.yaml), or the web/ wrappers on web, as the suite README does
     cmd += flows or (["web"] if run.platform == "web" else ["."])

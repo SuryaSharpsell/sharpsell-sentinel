@@ -71,7 +71,7 @@ No API key handy? `TESTPILOT_FAKE_AI=1 ./testpilot ui` runs every step with an o
 - **iOS** needs a simulator build (`.app`, zipped) of the app. An IPA is a device build and won't install on the Simulator. Add or replace a build on an existing job from the Run panel (no need to re-run steps 1–3). To make one for sharpsell-test (UAT): boot a simulator, run `bin/run uat deviceId=<simulator id>` in sharp-sell as usual, then zip `baseapp/build/ios/iphonesimulator/Runner.app` (`ditto -c -k --keepParent Runner.app ~/Desktop/Runner-sim.zip`).
 - **Android**: if the emulator already has the app signed with another key (e.g. a debug build from Android Studio), install fails; uninstall it first (`adb uninstall <app id>`, clears its data) or untick "Install this job's build".
 - **"Device server died during 'deviceInfo'"** means Maestro's own driver couldn't start on the device. Try again once; then restart the emulator. Seen with Maestro 2.11 on an Android 16 (API 36) emulator; an API 34/35 AVD is the safer choice.
-- **Web** runs the `web/` flows in Maestro's Chrome with the job's web URL as `WEB_URL`; the site needs the app's `?e2e=1` switch (see the suite README).
+- **Web** runs the `web/` flows in Maestro's Chrome with the job's web URL as `WEB_URL`; the site needs the app's `?e2e=1` switch (see the suite README). The browser is 1440x900 like `run_report.sh` (`[maestro] web_screen_size`); at Maestro's default 1024x625 the web app hides some buttons and the flows fail.
 - Run output lives in `data/jobs/<job>/runs/<run>/` (`evidence.html`, `report.html`, `evidence/`, `maestro-output.txt`, `command.txt`). Nothing is written into the app repo except by step 9's branch.
 
 ### Test case spreadsheet columns

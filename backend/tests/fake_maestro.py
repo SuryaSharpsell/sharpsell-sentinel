@@ -18,7 +18,7 @@ opts, env, flows = {}, {}, []
 i = 0
 while i < len(args):
     a = args[i]
-    if a in ("--device", "--format", "--output", "--debug-output", "-p"):
+    if a in ("--device", "--format", "--output", "--debug-output", "-p", "--screen-size"):
         opts[a] = args[i + 1]
         i += 2
         continue

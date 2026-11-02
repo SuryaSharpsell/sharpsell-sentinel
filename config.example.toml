@@ -26,6 +26,9 @@ version = "2.11.0"          # the team's pinned version; Test Pilot warns if the
 suite_dir = "Maestro"       # inside app_repo_path; holds config.yaml, subflows/, make_evidence_report.py
 # Names of env vars passed to flows as -e LOGIN_EMAIL=... (put the values in .env, never in flows)
 pass_env = ["LOGIN_EMAIL", "LOGIN_OTP"]
+# Browser size for web runs, as the suite's run_report.sh uses (Maestro's default is 1024x625, where the
+# web app lays out differently and some buttons are hidden)
+web_screen_size = "1440x900"
 # Git branch step 9 starts testpilot/<feature> from ("" = the app repo's current HEAD commit)
 base_branch = ""
 

@@ -105,6 +105,7 @@ def test_run_validation_install_and_web(client, sample_pdf, ios_app_zip):
                                                                      "headless": True}).json()["id"])
     args = json.loads(Path(web["report_dir"], "evidence", "args.json").read_text())
     assert args["opts"]["-p"] == "web" and args["opts"].get("--headless") and "--device" not in args["opts"]
+    assert args["opts"]["--screen-size"] == "1440x900"
     assert args["env"]["WEB_URL"] == "https://dev.example.com" and "APP_ID" not in args["env"]
 
 
