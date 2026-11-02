@@ -3,7 +3,7 @@
 Local web app that takes a PRD, Figma and builds, and walks a feature through the 9-step test pipeline:
 inputs → requirements and PRD gaps → test plan → review → element IDs → Maestro flows → run and fix → suite run → report.
 
-**This is v0.3 (milestones M1–M4 of the build spec).** Working now:
+**This is v0.4 (milestones M1–M5 of the build spec).** Working now:
 
 - Home, New job and Job pages, with live progress over a WebSocket (reload-safe, reconnects by itself)
 - Step 1 **Read inputs**: one or more PRD documents (PDF/DOCX/Markdown files and Notion page links, sub-pages included) combined into one Markdown PRD whose section refs name the document and page, Figma via the REST API (frames, on-screen text, PNGs) or PNG uploads, existing test cases (XLSX/CSV, columns matched automatically; saved as plan **v0**), APK / iOS simulator `.app` app-ID check, web URL check
@@ -16,12 +16,17 @@ inputs → requirements and PRD gaps → test plan → review → element IDs �
 - **Export**: XLSX with 4 sheets (Test cases, Requirements, Manual list, Changes; Changes is filled when you download from Compare) and CSV (Test cases only, UTF-8 with BOM). The XLSX has Priority and Type dropdowns, and uploading it back creates a new version whose diff shows exactly what you changed
 - **Flows and runs tab** (M4): pick iOS / Android / web, a device (Boot buttons for shut-down simulators and AVDs), and the default suite or individual flows, then Run. Each Maestro step ticks off live; the Simulator, emulator or Chrome window on the Mac is the live view. Results per flow with the failing step, error and screenshot, and a link to `evidence.html` (built by the app repo's own `make_evidence_report.py`). Flow list with last result per platform and a read-only YAML view. Open Maestro Studio button
 - Runs use the same command line as `Maestro/run_report.sh` (APP_ID, HTML-DETAILED report, `--debug-output`, run from the suite folder so `config.yaml` and its excluded tags apply). One run at a time per device; others queue. The job's build is installed first unless the device already has that exact build (sha256)
-- Step 8 **Run suite**: runs the default suite on each platform the job has a build for and a booted device (web if the job has only a web URL)
-- Step 9 **Report**: `summary.md` / `summary.json` (counts, coverage, manual list, run results with evidence links) and the approved catalog committed as `tests/catalog/<feature>.yaml` on the local branch `testpilot/<feature>` in the app repo. It uses its own git worktree under `data/worktrees/`, so your checkout and uncommitted work are never touched, and it never pushes
+- Step 5 **Element IDs** (M5): searches the feature's code (`[flows] code_path`, or the job's own folder set on the Flows tab) for `*SemanticsIds` files and `Semantics(identifier:)`, then Claude lists the elements each approved `auto_e2e` case touches and picks an existing ID or proposes one in the same naming. Code checks every ID against the app (defined? used by a widget?). Result: the ID contract on the Flows tab and `proposed_ids.patch` (constants for the missing IDs, added to the feature's IDs file; `git apply --check`-clean, never applied by Test Pilot)
+- Step 6 **Write flows** (M5): one Maestro flow per picked case, written by Claude with file tools (read the suite's README, subflows and flows; write only in `<suite>/<feature>/`; lint until it passes). Works in a per-job copy of the suite (`data/jobs/<job>/suite/`), so the app repo is only read. Cases that run on web also get a web wrapper like the suite's `web/` flows. Which cases: **Pick cases** on the Flows tab, else `[flows] priorities` / `max_cases` (default: P0, up to 10)
+- `maestro/lint.py` checks the spec's 8 conventions (`appId: ${APP_ID}`, name and tags with case and requirement IDs, `id:` selectors (text only in copy assertions, as a warning), no fixed waits, ends with an assertion, no per-platform copies, no accounts or OTPs, send flows tagged `sends-message`), plus `maestro check-syntax`
+- Step 7 **Run and fix** (M5): runs each flow on iOS, then Android, then web (where the case and job have a build or web URL and a device is booted). 3 passes in a row = passed. On a failure Claude gets the error, failed step, on-screen elements (Maestro's hierarchy) and the screenshot, and fixes the flow or gives up with a cause; after 5 failed runs the platform is blocked with a cause (missing ID, app bug, test data, environment). A selector whose ID step 5 found missing blocks at once, without paying for a fix. Pilot numbers (first-run pass rate, fixes) go to `pilot_metrics.json` and the Flows tab
+- **Flows tab** (M5): Element IDs card (counts, list, code folder, Download IDs patch), the flows Test Pilot wrote with state and result per platform, a panel per flow (YAML, web wrapper, last error, lint, runs), and the case picker
+- Step 8 **Run suite**: runs the flows step 7 passed (from the draft suite) on each platform with a booted device; a job without any runs the app repo's default suite (web if the job has only a web URL)
+- Step 9 **Report**: `summary.md` / `summary.json` (counts, coverage, manual list, flows, run results with evidence links) and the approved catalog committed as `tests/catalog/<feature>.yaml`, with the passed flows (and any subflows they added) in `Maestro/<feature>/`, on the local branch `testpilot/<feature>` in the app repo. It uses its own git worktree under `data/worktrees/`, so your checkout and uncommitted work are never touched, and it never pushes
 - Dry run mode: all 9 steps with stubs, no AI and no uploads
 - Cancel a job, retry any step, "Run again" for steps 1–2 and "Regenerate plan" for step 3
 
-Steps 5–7 (element IDs, flow writing, run-and-fix) arrive in M5 and are skipped; until then step 8 runs the app repo's existing suite.
+
 
 ## Setup (once, on the QA Mac)
 
@@ -63,6 +68,7 @@ Try it in this order:
 2. **A real job:** upload a PRD, add a Figma link (or PNG exports), a build or web URL, and optionally your current test cases. Step 2 lists requirements and PRD gaps; step 3 writes the plan and the job waits for you.
 3. **Test cases tab:** filter, open a case, edit it, then **Approve plan**. Edit again after approving: a new version starts. Use **Compare → Uploaded vs AI plan** to see what the AI changed from your file.
 4. **Round trip:** Download XLSX, change a priority and delete a row in Excel, then **Upload edited file**. Compare previous vs latest shows just those changes.
+5. **Flows (M5):** before approving, open **Flows and runs → Pick cases** and pick 2–3 `auto_e2e` cases. Boot the emulator, approve, and watch steps 5–7: the Element IDs card, each flow going ready → running → (fixing) → passed or blocked, and the emulator window. Click a flow for its YAML and runs. For a job that is already past step 4, pick cases and click **Write flows**, or Retry step 5.
 
 No API key handy? `TESTPILOT_FAKE_AI=1 ./testpilot ui` runs every step with an offline stand-in for Claude (placeholder text, for trying the screens only).
 
@@ -72,6 +78,7 @@ No API key handy? `TESTPILOT_FAKE_AI=1 ./testpilot ui` runs every step with an o
 - **Android**: if the emulator already has the app signed with another key (e.g. a debug build from Android Studio), install fails; uninstall it first (`adb uninstall <app id>`, clears its data) or untick "Install this job's build".
 - **"Device server died during 'deviceInfo'"** means Maestro's own driver couldn't start on the device. Try again once; then restart the emulator. Seen with Maestro 2.11 on an Android 16 (API 36) emulator; an API 34/35 AVD is the safer choice.
 - **Web** runs the `web/` flows in Maestro's Chrome with the job's web URL as `WEB_URL`; the site needs the app's `?e2e=1` switch (see the suite README). The browser is 1440x900 like `run_report.sh` (`[maestro] web_screen_size`); at Maestro's default 1024x625 the web app hides some buttons and the flows fail.
+- **Flows Test Pilot writes** (steps 6–7) run from `data/jobs/<job>/suite/`, a copy of the app repo's suite refreshed at step 6, so `../subflows/...` works as it will in the app repo. In sharp-sell the `Maestro/` folder isn't committed yet, so the `testpilot/` branch gets the new flows without the shared subflows; commit `Maestro/` there first. A flow blocked on a missing ID passes once the app has the ID: apply `proposed_ids.patch` (each constant still needs a `Semantics` widget where the element is drawn), rebuild, and Retry step 7.
 - Run output lives in `data/jobs/<job>/runs/<run>/` (`evidence.html`, `report.html`, `evidence/`, `maestro-output.txt`, `command.txt`). Nothing is written into the app repo except by step 9's branch.
 
 ### Test case spreadsheet columns
@@ -87,18 +94,22 @@ backend/app/
   api/                    REST (jobs.py) and WebSocket (ws.py)
   engine/pipeline.py      runs steps in order, saves state, emits events
   api/testcases.py        test cases: versions, edit, approve, diff, export, re-upload
-  engine/steps/           s1_ingest.py, s2_requirements.py, s3_plan.py, s4_review.py, s8_run.py, s9_report.py, stubs.py
+  api/generated.py        steps 5-7 on the Flows tab: ID contract and patch, case pick, written flows
+  engine/steps/           s1_ingest … s4_review, s5_ids.py, s6_write_flows.py, s7_verify.py, s8_run.py, s9_report.py, stubs.py
   versions.py             test case versions: copy-on-write edits, coverage, diff, spreadsheet rows
   exporters/              xlsx.py (4 sheets), csv.py (UTF-8 BOM), columns.py
   maestro/                devices.py (list, boot, install), runner.py (maestro test + live steps), output_parser.py,
-                          results.py (commands.json), flows.py (suite flows, tags, default suite)
+                          results.py (commands.json), flows.py (suite flows, tags, default suite),
+                          semantics.py (IDs in the app code, proposed patch), lint.py (flow conventions),
+                          workspace.py (draft suite, AI file tools, case pick, hierarchy summary)
   gitops.py               commit to testpilot/<feature> in a separate worktree (never pushes)
-  agents/claude.py        Claude wrapper: JSON schema check, one retry, token logging, {{include:x}} in prompts
+  agents/claude.py        Claude wrapper: JSON schema check, one retry, token logging, {{include:x}} in prompts;
+                          run_agent = tool-use loop for steps 6-7 (each turn logged)
   agents/prompts/         one .md prompt per AI step (versioned); rubric.md = manual vs automation rubric
   agents/fake.py          offline stand-in for Claude (TESTPILOT_FAKE_AI=1, tests)
   parsers/                prd, notion, figma, testcases, builds
   db/models.py            SQLite tables
-backend/tests/            pytest (51 tests: fake AI, Figma, Notion, a fake `maestro` and a throwaway app repo)
+backend/tests/            pytest (58 tests: fake AI, Figma, Notion, a fake `maestro` and a throwaway app repo)
 frontend/src/             React + Vite + Tailwind
 data/                     jobs (uploads, artifacts, runs), worktrees, testpilot.db (gitignored)
 ```
@@ -125,4 +136,6 @@ cd frontend && npm run build                              # rebuild frontend/dis
 
 ## Next (from the build spec)
 
-- **M5** Step 5 element-ID check (semantics IDs, ID contract, proposed IDs patch), `maestro/lint.py`, step 6 flow writer (Agent SDK, reuses subflows), step 7 run-and-fix loop (5 tries, 3 passes in a row), flow states on the Flows tab, pilot run end to end
+v1 (M1–M5) is built. Left from M5: the **pilot run** on the real feature (pick a handful of P0 cases, run steps 5–9 with real keys and devices, and read `pilot_metrics.json`).
+
+Notes on M5 vs the spec: step 6 uses the Anthropic SDK's tool-use loop with Test Pilot's own file tools (read anywhere in the draft suite, write only in the feature folder, lint) rather than the Agent SDK, so it has no shell access and runs offline in tests. Step 7 reads the on-screen elements from Maestro's own failure capture (`screen-hierarchy/`) instead of calling `maestro hierarchy` afterwards, which also works on web.

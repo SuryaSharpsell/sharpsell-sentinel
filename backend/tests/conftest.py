@@ -31,6 +31,20 @@ def make_app_repo(root: Path) -> Path:
     (suite / "unit_search_fail.yaml").write_text("appId: ${APP_ID}\nname: Search shows no results\ntags:\n  - unit\n---\n- launchApp\n")
     (suite / "unit_send.yaml").write_text("appId: ${APP_ID}\nname: Sends a message\ntags:\n  - sends-message\n---\n- launchApp\n")
     (suite / "web" / "web_smoke_1_open.yaml").write_text("url: x\nname: Share sheet opens (Web)\n---\n- runFlow: ../smoke_1_open.yaml\n")
+    (suite / "subflows").mkdir()
+    (suite / "subflows" / "open_share_sheet.yaml").write_text("appId: ${APP_ID}\n---\n- launchApp\n")
+    (suite / "README.md").write_text("# Test suite\nFlows select by id.\n")
+    code = root / "lib" / "share"
+    (code / "utils").mkdir(parents=True)
+    (code / "utils" / "share_semantics_ids.dart").write_text(
+        "abstract final class ShareSemanticsIds {\n  static const String _p = 'share';\n"
+        "  /// Share button on the poster.\n  static const String button = '${_p}_button';\n"
+        "  static const String unused = '${_p}_unused';\n"
+        "  static String recent(int index) => '${_p}_recent_$index';\n}\n")
+    (code / "share_widget.dart").write_text(
+        "Widget build() => Semantics(identifier: ShareSemanticsIds.button, child: x);\n"
+        "Widget row(int i) => Semantics(identifier: ShareSemanticsIds.recent(i), child: y);\n"
+        "Widget other() => Semantics(identifier: 'share_literal_title', child: z);\n")
     (suite / "make_evidence_report.py").write_text(
         "import sys, pathlib\nrun = pathlib.Path(sys.argv[1])\n"
         "names = [p.parent.name for p in (run / 'evidence').rglob('commands.json')]\n"
@@ -75,9 +89,13 @@ def isolated(tmp_path, monkeypatch):
     config.get_settings.cache_clear()
     db.reset_engine()
     monkeypatch.setattr(stubs, "DRY_RUN_DELAY", 0.01)
+    from app.agents import fake
+
     claude.set_fake_responder(fake_llm)
+    claude.set_fake_agent(fake.agent)
     yield
     claude.set_fake_responder(None)
+    claude.set_fake_agent(None)
     db.reset_engine()
     config.get_settings.cache_clear()
 
@@ -101,7 +119,7 @@ def fake_llm(prompt: str, user: str) -> str:
              "source_ref": "p.2 § Templates"}], "gaps": []})
     if prompt == "s2_merge":
         return json.dumps({"requirement_groups": [], "gap_groups": [], "drop_gaps": []})
-    if prompt in ("s3_plan", "s3_uploaded"):
+    if prompt in ("s3_plan", "s3_uploaded", "s5_ids", "s7_label"):
         from app.agents import fake
 
         return fake.respond(prompt, user)

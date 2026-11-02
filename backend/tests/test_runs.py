@@ -13,10 +13,10 @@ from tests.conftest import wait_for
 FIGMA = "https://www.figma.com/design/KEY123/CommWiz"
 
 
-def make_job(client, sample_pdf, app="standalone", **extra_files) -> str:
+def make_job(client, sample_pdf, app="standalone", web_url="https://dev.example.com", **extra_files) -> str:
     files = {"prd": ("prd.pdf", sample_pdf.open("rb"), "application/pdf"), **extra_files}
     r = client.post("/api/jobs", data={"name": "Share flow v2", "feature_key": "SF", "app": app, "environment": "uat",
-                                       "figma_links": FIGMA, "web_url": "https://dev.example.com"}, files=files)
+                                       "figma_links": FIGMA, "web_url": web_url}, files=files)
     assert r.status_code == 200, r.text
     return r.json()["id"]
 
@@ -159,12 +159,14 @@ def test_step_8_needs_a_running_device(client, sample_pdf, monkeypatch, ios_app_
     from app.maestro import devices
 
     monkeypatch.setattr(devices, "list_devices", lambda: [{"id": "SIM-2", "name": "Off", "platform": "ios", "state": "off", "os": ""}])
-    job_id = make_job(client, sample_pdf, ios_app=("Runner.app.zip", ios_app_zip.open("rb"), "application/zip"))
+    job_id = make_job(client, sample_pdf, web_url="", ios_app=("Runner.app.zip", ios_app_zip.open("rb"), "application/zip"))
     wait_for(client, job_id)
     client.post(f"/api/jobs/{job_id}/testcases/approve")
     job = wait_for(client, job_id)
-    s8 = next(s for s in job["steps"] if s["key"] == "s8_run")
-    assert job["status"] == "failed" and "No iOS simulator/emulator is running" in s8["error"]
+    s7 = next(s for s in job["steps"] if s["key"] == "s7_verify")
+    assert job["status"] == "failed" and "No device to run on" in s7["error"]
+    events = client.get(f"/api/jobs/{job_id}/events").json()
+    assert any("No iOS device is running, so iOS is skipped" in e["message"] for e in events)
 
 
 def test_summary_lines_and_maestro_log_errors(tmp_path):

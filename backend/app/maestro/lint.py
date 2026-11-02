@@ -1,0 +1,197 @@
+"""Flow conventions from the build spec. Step 6 must pass them before a flow is run; step 7 re-checks every fix.
+
+1. `appId: ${APP_ID}` (an expression on APP_ID), never a literal app ID.
+2. `name:` starts with the test case ID; `tags:` hold the feature key, the case ID and its requirement IDs.
+3. Selectors use `id:`. Text is allowed only in assertVisible / assertNotVisible (copy checks), as a warning.
+4. No fixed sleeps: waiting is `extendedWaitUntil` with a timeout.
+5. The flow ends with an assertion on the end state (a trailing takeScreenshot is fine).
+6. Platform differences use `runFlow` + `when: platform:`; no per-platform copies (`*_ios.yaml`).
+7. No accounts or OTPs in the flow: they come from env (LOGIN_EMAIL, LOGIN_OTP) via the login subflow.
+8. A flow that taps a send control carries the `sends-message` or `can-send` tag, so it stays out of default runs.
+Plus: YAML parses, and `maestro check-syntax` accepts it when the CLI is installed.
+Subflows (no test case) get rules 1, 3, 4 and 7 only.
+"""
+from __future__ import annotations
+
+import re
+import subprocess
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+import yaml
+
+ACTIONS = {"tapOn", "doubleTapOn", "longPressOn", "inputText", "eraseText", "swipe", "scroll", "scrollUntilVisible",
+           "pressKey", "back", "launchApp", "openLink", "stopApp", "clearState", "hideKeyboard", "copyTextFrom",
+           "pasteText", "inputRandomText", "inputRandomEmail", "inputRandomNumber", "inputRandomPersonName",
+           "setLocation", "travel", "killApp"}
+ASSERTS = {"assertVisible", "assertNotVisible", "assertTrue", "extendedWaitUntil"}
+SELECTOR_CMDS = {"tapOn", "doubleTapOn", "longPressOn", "copyTextFrom", "assertVisible", "assertNotVisible"}
+COPY_CHECKS = {"assertVisible", "assertNotVisible"}
+NESTED = ("commands",)
+EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
+SEND_ID = re.compile(r"(^|_)send(_|$)|_send_button|send_now", re.I)
+SEND_TAGS = {"sends-message", "can-send"}
+
+
+@dataclass
+class Issue:
+    rule: int  # 0 = YAML / syntax
+    level: str  # error | warning
+    message: str
+    line: int | None = None
+
+    def to_dict(self) -> dict:
+        return asdict(self)
+
+
+def _split(text: str) -> tuple[str, str]:
+    m = re.search(r"^---\s*$", text, re.M)
+    return (text[: m.start()], text[m.end():]) if m else ("", text)
+
+
+def _walk(cmds, out: list[tuple[str, object]]) -> None:
+    """Flatten commands, including runFlow / retry / repeat bodies."""
+    for c in cmds or []:
+        if isinstance(c, str):
+            out.append((c, None))
+            continue
+        if not isinstance(c, dict):
+            continue
+        for name, arg in c.items():
+            out.append((name, arg))
+            if isinstance(arg, dict):
+                for key in NESTED:
+                    if isinstance(arg.get(key), list):
+                        _walk(arg[key], out)
+
+
+def _selector_kind(arg) -> str | None:
+    """'text' when the selector matches by text, 'id' for id, None for points / no selector."""
+    if isinstance(arg, str):
+        return "text"
+    if isinstance(arg, dict):
+        if "id" in arg:
+            return "id"
+        if "text" in arg:
+            return "text"
+        if "point" in arg:
+            return None
+    return None
+
+
+def _line_of(text: str, needle: str) -> int | None:
+    i = text.find(needle)
+    return text.count("\n", 0, i) + 1 if i >= 0 else None
+
+
+def lint_text(text: str, *, file_name: str = "flow.yaml", tc_id: str | None = None, feature_key: str = "",
+              requirement_ids: list[str] | None = None, subflow: bool = False) -> list[Issue]:
+    issues: list[Issue] = []
+    head_txt, body_txt = _split(text)
+    try:
+        head = yaml.safe_load(head_txt) if head_txt.strip() else {}
+        body = yaml.safe_load(body_txt) if body_txt.strip() else []
+    except yaml.YAMLError as e:
+        mark = getattr(e, "problem_mark", None)
+        return [Issue(0, "error", f"YAML does not parse: {getattr(e, 'problem', e)}", mark.line + 1 if mark else None)]
+    head = head if isinstance(head, dict) else {}
+    if not isinstance(body, list):
+        return [Issue(0, "error", "The part after `---` must be a list of commands")]
+
+    app_id = str(head.get("appId", ""))
+    if not head.get("url") and "${APP_ID" not in app_id.replace(" ", ""):
+        issues.append(Issue(1, "error", "appId must be ${APP_ID} (or an expression on it), not a literal app ID",
+                            _line_of(text, "appId")))
+
+    tags = [str(t) for t in head.get("tags") or []]
+    if not subflow:
+        name = str(head.get("name", ""))
+        if tc_id and not name.startswith(tc_id):
+            issues.append(Issue(2, "error", f"name must start with the test case ID ({tc_id}: ...)", _line_of(text, "name")))
+        need = [t for t in [feature_key, tc_id, *(requirement_ids or [])] if t]
+        missing = [t for t in need if t not in tags]
+        if missing:
+            issues.append(Issue(2, "error", f"tags must include {', '.join(missing)}", _line_of(text, "tags")))
+
+    flat: list[tuple[str, object]] = []
+    _walk(body, flat)
+    for name, arg in flat:
+        if name in SELECTOR_CMDS or name == "scrollUntilVisible" or name == "extendedWaitUntil":
+            sel = arg
+            if name == "scrollUntilVisible" and isinstance(arg, dict):
+                sel = arg.get("element")
+            if name == "extendedWaitUntil" and isinstance(arg, dict):
+                sel = arg.get("visible", arg.get("notVisible"))
+            kind = _selector_kind(sel)
+            if kind == "text":
+                shown = sel if isinstance(sel, str) else sel.get("text")
+                if name in COPY_CHECKS:
+                    issues.append(Issue(3, "warning", f"{name} uses text \"{shown}\"; fine for a copy check, otherwise use id:",
+                                        _line_of(text, str(shown))))
+                else:
+                    issues.append(Issue(3, "error", f"{name} selects by text \"{shown}\"; use id: (add a semantics ID if missing)",
+                                        _line_of(text, str(shown))))
+        if name in ("wait", "sleep") or (name == "evalScript" and "setTimeout" in str(arg)):
+            issues.append(Issue(4, "error", f"Fixed wait ({name}); use extendedWaitUntil with a timeout", _line_of(text, name)))
+        if name == "extendedWaitUntil" and not (isinstance(arg, dict) and arg.get("timeout")):
+            issues.append(Issue(4, "error", "extendedWaitUntil needs a timeout", _line_of(text, "extendedWaitUntil")))
+        if name == "inputText" and isinstance(arg, (str, int)):
+            v = str(arg)
+            if "${" not in v and (EMAIL.search(v) or re.fullmatch(r"\d{4,8}", v)):
+                issues.append(Issue(7, "error", f"inputText \"{v}\" looks like an account or OTP; use ${{LOGIN_EMAIL}} / ${{LOGIN_OTP}} "
+                                    "or the login subflow", _line_of(text, v)))
+    if EMAIL.search(text):
+        issues.append(Issue(7, "error", "An email address is written in the flow; accounts come from env (LOGIN_EMAIL)",
+                            _line_of(text, EMAIL.search(text).group(0))))
+
+    if not subflow:
+        last = [n for n, _ in ((next(iter(c.items())) if isinstance(c, dict) and c else (c, None)) for c in body)
+                if n != "takeScreenshot"]
+        if not last or last[-1] not in ASSERTS:
+            issues.append(Issue(5, "error", "The flow must end with an assertion on the end state (assertVisible, "
+                                "assertNotVisible, assertTrue or extendedWaitUntil); a takeScreenshot after it is fine"))
+
+    if re.search(r"_(ios|android|web)\.ya?ml$", file_name):
+        issues.append(Issue(6, "error", "Don't copy a flow per platform; use runFlow with when: platform: inside one flow"))
+
+    if not subflow:
+        taps_send = any(name in ("tapOn", "longPressOn", "doubleTapOn") and isinstance(arg, dict)
+                        and SEND_ID.search(str(arg.get("id", ""))) for name, arg in flat)
+        if taps_send and not (SEND_TAGS & set(tags)):
+            issues.append(Issue(8, "error", "This flow taps a send control: add the sends-message (or can-send) tag",
+                                _line_of(text, "tags")))
+    return issues
+
+
+def check_syntax(path: Path, maestro: str | None) -> Issue | None:
+    """Maestro's own parser, which knows every command name and argument."""
+    if not maestro:
+        return None
+    try:
+        r = subprocess.run([maestro, "check-syntax", str(path)], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode == 0:
+        return None
+    msg = (r.stdout + r.stderr).strip().splitlines()
+    detail = next((l for l in msg if l.strip()), "check-syntax failed")
+    m = re.search(r":(\d+):\d+", detail)
+    return Issue(0, "error", f"maestro check-syntax: {detail.replace('/syntax-checker', path.name)}",
+                 int(m.group(1)) if m else None)
+
+
+def lint_file(path: Path, *, maestro: str | None = None, **kw) -> list[Issue]:
+    issues = lint_text(path.read_text(errors="replace"), file_name=path.name, **kw)
+    if not any(i.level == "error" and i.rule == 0 for i in issues):
+        syntax = check_syntax(path, maestro)
+        if syntax:
+            issues.insert(0, syntax)
+    return issues
+
+
+def errors(issues: list[Issue]) -> list[Issue]:
+    return [i for i in issues if i.level == "error"]
+
+
+def format_issues(issues: list[Issue]) -> str:
+    return "\n".join(f"- {i.level} (rule {i.rule}){f' line {i.line}' if i.line else ''}: {i.message}" for i in issues) or "no issues"

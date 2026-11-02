@@ -1,6 +1,7 @@
 import { Fragment, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, type Flow, type JobEvent, type Platform, type Run } from "../api/client";
+import { GeneratedFlows } from "../components/GeneratedFlows";
 import { RunPanel } from "../components/RunPanel";
 import { Empty, ErrorNote, Spinner, duration, timeAgo } from "../components/ui";
 
@@ -14,7 +15,7 @@ const RUN_STYLE: Record<string, string> = {
   cancelled: "bg-slate-100 text-slate-500",
 };
 
-export default function JobFlows({ jobId, events }: { jobId: string; events: JobEvent[] }) {
+export default function JobFlows({ jobId, events, jobRunning }: { jobId: string; events: JobEvent[]; jobRunning: boolean }) {
   const { data: flowData, error } = useQuery({ queryKey: ["flows", jobId], queryFn: () => api.flows(jobId) });
   const { data: runs = [] } = useQuery({ queryKey: ["runs", jobId], queryFn: () => api.runs(jobId) });
   const [shown, setShown] = useState<number | null>(null);
@@ -35,6 +36,7 @@ export default function JobFlows({ jobId, events }: { jobId: string; events: Job
         )}
       </div>
       <RunList runs={runs} onShow={setShown} shownId={live?.id} />
+      <GeneratedFlows jobId={jobId} stepsBusy={jobRunning} />
       <FlowList flows={flowData.flows} suite={flowData.suite} />
     </div>
   );
@@ -270,7 +272,7 @@ function FlowList({ flows, suite }: { flows: Flow[]; suite: string }) {
   return (
     <div className="card overflow-x-auto">
       <div className="flex items-baseline justify-between border-b border-slate-100 px-4 py-2.5">
-        <h3 className="text-sm font-semibold">Flows ({flows.length})</h3>
+        <h3 className="text-sm font-semibold">Suite flows in the app repo ({flows.length})</h3>
         <span className="truncate pl-4 font-mono text-xs text-slate-400">{suite}</span>
       </div>
       <table className="w-full min-w-[760px] text-left text-sm">

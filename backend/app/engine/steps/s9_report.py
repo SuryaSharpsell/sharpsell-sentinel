@@ -1,29 +1,29 @@
-"""Step 9: summary (counts, manual list, coverage, run results with links to evidence.html) and the approved
-test catalog committed to the local branch testpilot/<feature> in the app repo (its own worktree; never pushed)."""
+"""Step 9: summary (counts, manual list, coverage, flows, run results with links to evidence.html), then the
+approved test catalog and the flows step 7 passed (with the subflows they added) committed to the local branch
+testpilot/<feature> in the app repo: catalog in tests/catalog/, flows in <suite>/<feature>/. The branch has
+its own worktree, so the user's checkout is untouched; Test Pilot never pushes."""
 from __future__ import annotations
 
 import asyncio
 import json
 import re
 from datetime import datetime, timezone
+from pathlib import Path
 
 import yaml
 from sqlmodel import select
 
 from app import versions
 from app.db import session
-from app.db.models import Run
+from app.db.models import Flow, Run
 from app.engine.context import StepContext, StepError, StepResult
 from app.gitops import GitError, commit_to_branch
 from app.maestro.runner import PLATFORM_LABEL
+from app.maestro.workspace import feature_slug, selected_tc_ids, suite_root
 
 
 async def run(ctx: StepContext) -> StepResult:
     return await asyncio.to_thread(_run, ctx)
-
-
-def feature_slug(name: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:50] or "feature"
 
 
 def latest_runs(job_id: str) -> list[Run]:
@@ -36,7 +36,7 @@ def latest_runs(job_id: str) -> list[Run]:
     return list(best.values())
 
 
-def catalog_yaml(job, version, cases: list[dict]) -> str:
+def catalog_yaml(job, version, cases: list[dict], flow_paths: dict[str, str] | None = None) -> str:
     doc = {
         "feature": job.name,
         "feature_key": job.feature_key,
@@ -52,7 +52,7 @@ def catalog_yaml(job, version, cases: list[dict]) -> str:
             **({"test_data": c["test_data"]} if c["test_data"] else {}),
             **({"fixtures": c["fixtures"]} if c["fixtures"] else {}),
             **({"automation_path": c["automation_path"]} if c["automation_path"] else {}),
-            "flow": None,  # set when step 6 writes the flow (M5)
+            "flow": (flow_paths or {}).get(c["tc_id"]),  # a flow step 7 passed, path in the app repo
         } for c in cases],
     }
     header = (f"# Test catalog for {job.name}, written by Test Pilot from approved plan v{version.version_no}.\n"
@@ -67,6 +67,24 @@ def _run(ctx: StepContext) -> StepResult:
         raise StepError("No approved test plan. Approve it in the Test cases tab, then Retry.")
     cases = [versions.case_to_dict(c) for c in versions.cases(v.id)]
     cov = versions.coverage(job.id, cases)
+    slug = feature_slug(job.name)
+    root = suite_root(ctx.settings, job.id)
+    chosen = set(selected_tc_ids(ctx.settings, job.id))
+    with session() as s:
+        flows = [f for f in s.exec(select(Flow).where(Flow.job_id == job.id).order_by(Flow.id)).all() if f.tc_id in chosen]
+    suite_dir = ctx.settings.maestro_suite.strip("/")
+    files: dict[str, str] = {}
+    flow_paths: dict[str, str] = {}
+    for f in flows:
+        if f.state != "passed":
+            continue
+        for rel in [f.path, f.web_path]:
+            if rel and (root / rel).exists():
+                files[f"{suite_dir}/{rel}"] = (root / rel).read_text()
+        flow_paths[f.tc_id] = f"{suite_dir}/{f.path}"
+    if flow_paths:
+        for sub in sorted((root / slug / "subflows").glob("*.yaml")):
+            files[f"{suite_dir}/{slug}/subflows/{sub.name}"] = sub.read_text()
     runs = latest_runs(job.id)
     if not runs:
         raise StepError("No finished run with results yet. Retry step 8, or run flows from Flows and runs, then Retry.")
@@ -78,6 +96,8 @@ def _run(ctx: StepContext) -> StepResult:
         "coverage": {"requirements": cov["requirements"], "covered": cov["covered"], "uncovered": cov["uncovered"]},
         "runs": [{"run_id": r.id, "platform": r.platform, "device": r.device_name, "passed": r.passed, "failed": r.failed,
                   "evidence": f"{r.report_dir}/evidence.html" if r.report_dir else None} for r in runs],
+        "flows": [{"tc_id": f.tc_id, "state": f.state, "path": f.path, "blocked_reason": f.blocked_reason,
+                   "fixes": f.attempts, "last_error": f.last_error} for f in flows],
         "manual": [{"id": c["tc_id"], "title": c["title"], "type": c["type"], "reason": c["reason"],
                     "automation_path": c["automation_path"]} for c in manual],
     }
@@ -85,7 +105,20 @@ def _run(ctx: StepContext) -> StepResult:
     lines = [f"# {job.name}: Test Pilot summary", "",
              f"- Approved plan v{v.version_no}: {len(cases)} cases, {len(cases) - len(manual)} automated, {len(manual)} manual",
              f"- Requirements covered: {cov['covered']} of {cov['requirements']}"
-             + (f" (not covered: {', '.join(cov['uncovered'])})" if cov["uncovered"] else ""), "", "## Runs", ""]
+             + (f" (not covered: {', '.join(cov['uncovered'])})" if cov["uncovered"] else ""), ""]
+    if flows:
+        n_pass = sum(f.state == "passed" for f in flows)
+        lines += [f"## Flows written by Test Pilot ({n_pass} of {len(flows)} passed)", ""]
+        lines += [f"- {f.tc_id} {f.state}" + (f" ({f.blocked_reason}): {(f.last_error or '').splitlines()[0][:200]}" if f.state == "blocked" else "")
+                  + (f", {f.attempts} fix(es)" if f.attempts else "") for f in flows]
+        metrics = ctx.job_dir / "artifacts" / "pilot_metrics.json"
+        if metrics.exists():
+            m = json.loads(metrics.read_text())
+            lines += ["", f"First-run pass rate: {m.get('first_run_pass_rate_pct', '-')}% · fixes: {m.get('fix_attempts', 0)}"]
+        if (ctx.job_dir / "artifacts" / "ids" / "proposed_ids.patch").exists():
+            lines += ["", "Missing semantics IDs: see artifacts/ids/proposed_ids.patch (apply in the app repo, then Retry step 7)."]
+        lines.append("")
+    lines += ["## Runs", ""]
     lines += [f"- {PLATFORM_LABEL.get(r.platform, r.platform)} ({r.device_name}), run {r.id}: {r.passed} passed, {r.failed} failed. "
               f"Evidence: {r.report_dir}/evidence.html" for r in runs]
     lines += ["", f"## Manual cases ({len(manual)})", ""]
@@ -94,23 +127,28 @@ def _run(ctx: StepContext) -> StepResult:
     (art / "summary.md").write_text("\n".join(lines) + "\n")
     ctx.log("Summary written", data={"artifact": "summary.md"})
 
-    slug = feature_slug(job.name)
     branch = f"testpilot/{slug}"
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     try:
         out = commit_to_branch(
             ctx.settings.app_repo_path, branch, ctx.settings.git_base_branch,
             ctx.settings.data_dir / "worktrees" / job.id,
-            {f"tests/catalog/{slug}.yaml": catalog_yaml(job, v, cases)},
-            f"Test Pilot: {job.name} test catalog (plan v{v.version_no}, {stamp})\n\n"
-            f"{len(cases)} cases, {cov['covered']}/{cov['requirements']} requirements covered. Generated by Test Pilot.",
+            {f"tests/catalog/{slug}.yaml": catalog_yaml(job, v, cases, flow_paths), **files},
+            f"Test Pilot: {job.name} test catalog{f' and {len(flow_paths)} flows' if flow_paths else ''} "
+            f"(plan v{v.version_no}, {stamp})\n\n"
+            f"{len(cases)} cases, {cov['covered']}/{cov['requirements']} requirements covered."
+            + (f" Flows passed {ctx.settings.flows_passes} runs in a row on each platform." if flow_paths else "")
+            + " Generated by Test Pilot.",
         )
     except GitError as e:
         raise StepError(f"Could not commit to {branch} in the app repo: {e}") from e
     if out["commit"]:
-        ctx.log(f"Committed tests/catalog/{slug}.yaml to local branch {branch} ({out['commit']}). Push it and open a PR when ready.",
-                data=out)
+        ctx.log(f"Committed tests/catalog/{slug}.yaml" + (f" and {len(flow_paths)} flow(s) in {suite_dir}/{slug}/" if flow_paths else "")
+                + f" to local branch {branch} ({out['commit']}). Push it and open a PR when ready.", data=out)
     else:
         ctx.log(f"Branch {branch} already has this catalog; nothing new to commit", data=out)
+    if flow_paths and not (Path(out["worktree"]) / suite_dir / "subflows").is_dir():
+        ctx.warn(f"The branch has the new flows but not the suite's shared {suite_dir}/subflows/ (they aren't committed in "
+                 f"the app repo yet), so the flows run only next to a checkout that has them. Commit {suite_dir}/ first.")
     run_txt = " · ".join(f"{PLATFORM_LABEL.get(r.platform, r.platform)} {r.passed}/{r.passed + r.failed}" for r in runs)
     return StepResult("done", f"{branch}{' @ ' + out['commit'] if out['commit'] else ''} · {run_txt}")

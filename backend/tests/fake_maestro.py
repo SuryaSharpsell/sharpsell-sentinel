@@ -14,6 +14,12 @@ args = sys.argv[1:]
 if args == ["--version"]:
     print("2.11.0")
     sys.exit(0)
+if args[:1] == ["check-syntax"]:  # accepts any flow whose commands are known names
+    import yaml
+    body = Path(args[1]).read_text().split("\n---", 1)[-1]
+    bad = [k for c in (yaml.safe_load(body) or []) if isinstance(c, dict) for k in c if k.endswith("Typo")]
+    print(f"Invalid Command: {bad[0]} at /syntax-checker:3:1" if bad else "OK")
+    sys.exit(1 if bad else 0)
 opts, env, flows = {}, {}, []
 i = 0
 while i < len(args):
@@ -77,8 +83,10 @@ def say(text):
 any_failed = False
 for f in files:
     m = re.search(r"^name:\s*(.+)$", f.read_text(), re.M)
-    name = m.group(1).strip() if m else f.stem
-    fails = "fail" in f.stem
+    name = m.group(1).strip().strip("\"'") if m else f.stem
+    fails = "fail" in f.stem or "FAKE_FAIL" in f.read_text() or any(
+        "FAKE_FAIL" in (f.parent / r).read_text() for r in re.findall(r"runFlow: (\S+\.yaml)", f.read_text())
+        if (f.parent / r).exists())
     say(f"maestro.cli.runner.TestSuiteInteractor.runFlow:  Running flow {name}")
     steps = [("tapOnElement", 'Tap on id: share_button', "COMPLETED"),
              ("assertCondition", 'Assert that id: sheet is visible', "FAILED" if fails else "COMPLETED")]

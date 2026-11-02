@@ -1,6 +1,5 @@
 """The 9 pipeline steps, in order. Each step is an async `run(ctx) -> StepResult`.
 
-Steps not built yet are listed with the milestone that builds them.
 """
 from __future__ import annotations
 
@@ -8,7 +7,8 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable
 
 from app.engine.context import StepContext, StepResult
-from app.engine.steps import s1_ingest, s2_requirements, s3_plan, s4_review, s8_run, s9_report, stubs
+from app.engine.steps import (s1_ingest, s2_requirements, s3_plan, s4_review, s5_ids, s6_write_flows, s7_verify,
+                              s8_run, s9_report, stubs)
 
 StepFn = Callable[[StepContext], Awaitable[StepResult]]
 
@@ -26,9 +26,9 @@ STEPS: list[StepDef] = [
     StepDef("s2_requirements", "Find requirements and PRD gaps", "M2", s2_requirements.run),
     StepDef("s3_plan", "Write test plan", "M3", s3_plan.run),
     StepDef("s4_review", "Review and approve plan", "M3", s4_review.run),
-    StepDef("s5_ids", "Check element IDs", "M5", None),
-    StepDef("s6_write_flows", "Write Maestro flows", "M5", None),
-    StepDef("s7_verify", "Run and fix flows", "M5", None),
+    StepDef("s5_ids", "Check element IDs", "M5", s5_ids.run),
+    StepDef("s6_write_flows", "Write Maestro flows", "M5", s6_write_flows.run),
+    StepDef("s7_verify", "Run and fix flows", "M5", s7_verify.run),
     StepDef("s8_run", "Run suite", "M4", s8_run.run),
     StepDef("s9_report", "Report", "M4", s9_report.run),
 ]

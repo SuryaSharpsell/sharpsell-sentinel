@@ -35,6 +35,11 @@ class Settings:
     maestro_pass_env: list[str] = field(default_factory=lambda: ["LOGIN_EMAIL", "LOGIN_OTP"])
     maestro_web_screen_size: str = "1440x900"
     git_base_branch: str = ""
+    flows_code_path: str = ""  # app-repo folder step 5 searches for semantics IDs ("" = the whole repo)
+    flows_priorities: list[str] = field(default_factory=lambda: ["P0"])  # cases steps 6-7 pick by default
+    flows_max_cases: int = 10
+    flows_tries: int = 5  # step 7: failed runs (each followed by a fix) before a platform is blocked
+    flows_passes: int = 3  # step 7: passes in a row that make a flow passed
 
     @property
     def maestro_dir(self) -> Path:
@@ -103,4 +108,9 @@ def get_settings() -> Settings:
         maestro_pass_env=list(raw.get("maestro", {}).get("pass_env", ["LOGIN_EMAIL", "LOGIN_OTP"])),
         maestro_web_screen_size=str(raw.get("maestro", {}).get("web_screen_size", "1440x900")),
         git_base_branch=raw.get("maestro", {}).get("base_branch", ""),
+        flows_code_path=str(raw.get("flows", {}).get("code_path", "")),
+        flows_priorities=list(raw.get("flows", {}).get("priorities", ["P0"])),
+        flows_max_cases=int(raw.get("flows", {}).get("max_cases", 10)),
+        flows_tries=int(raw.get("flows", {}).get("tries", 5)),
+        flows_passes=int(raw.get("flows", {}).get("passes", 3)),
     )

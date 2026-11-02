@@ -22,6 +22,10 @@ def respond(prompt: str, user: str) -> str:
         return json.dumps(_uploaded(user))
     if prompt == "testcase_columns":
         return json.dumps({"mapping": {}})
+    if prompt == "s5_ids":
+        return json.dumps(_ids(user))
+    if prompt == "s7_label":
+        return json.dumps({"cause": "environment", "reason": "Placeholder label from the offline fake AI"})
     raise ValueError(f"fake AI has no reply for prompt {prompt}")
 
 
@@ -96,3 +100,52 @@ def _plan(user: str) -> dict:
 def _uploaded(user: str) -> dict:
     part = user.split("Uploaded test cases to place:")[-1]
     return {"cases": [_case(t, [], i, u) for i, (u, t) in enumerate(_uploaded_in(part))], "dropped_uploaded": []}
+
+
+def flaky(title: str) -> bool:
+    """Cases the fake treats as hard: they need an ID the app lacks, and their first flow fails."""
+    return "offline" in title.lower() or "template" in title.lower()
+
+
+def _ids(user: str) -> dict:
+    """One element per case: the first existing ID, plus a proposed one for flaky cases."""
+    existing = re.findall(r"^- ([a-z0-9_]+(?:\{[a-z_]+\})?)\s+\(", user, re.M)
+    first = next((i for i in existing if "{" not in i), None)
+    key = (re.search(r"\(key ([A-Z0-9]+)\)", user) or [None, "feat"])[1].lower()
+    cases = []
+    for m in re.finditer(r"^(TC-[A-Z0-9]+-\d+): (.+)$", user, re.M):
+        els = [{"screen": "Main", "element": "Share button", "semantics_id": first or f"{key}_share_button", "existing": bool(first)}]
+        if flaky(m.group(2)):
+            els.append({"screen": "Main", "element": "Offline banner", "semantics_id": f"{key}_offline_banner", "existing": False})
+        cases.append({"tc_id": m.group(1), "elements": els})
+    return {"cases": cases}
+
+
+def agent(prompt: str, user: str, call_tool) -> str:
+    """Offline stand-in for the flow writer (s6) and fixer (s7): writes a valid flow through the tools.
+    A flaky case gets a FAKE_FAIL marker the fake Maestro fails on; the fixer removes it."""
+    if prompt == "s6_write_flow":
+        rel = re.search(r"^Write the flow at: (\S+)", user, re.M).group(1)
+        key = re.search(r"^Feature key: ([A-Z0-9]+)", user, re.M).group(1)
+        tc = re.search(r"^(TC-[A-Z0-9]+-\d+): (.+)$", user, re.M)
+        reqs = re.search(r"Requirements: ([^·\n]*)", user).group(1).strip()
+        ids = re.findall(r"-> id: ([a-z0-9_]+)", user) or ["placeholder_id"]
+        call_tool("read_file", {"path": "README.md"})
+        tags = "".join(f"  - {t}\n" for t in [key, tc.group(1), *[r.strip() for r in reqs.split(",") if r.strip()]])
+        marker = "# FAKE_FAIL\n" if flaky(tc.group(2)) else ""
+        flow = (f"# What it checks: {tc.group(2)} (placeholder flow from the offline fake AI)\n{marker}"
+                f"appId: ${{APP_ID}}\nname: \"{tc.group(1)}: {tc.group(2)[:60]}\"\ntags:\n{tags}---\n"
+                f"- launchApp\n- tapOn:\n    id: {ids[0]}\n- extendedWaitUntil:\n    visible:\n      id: {ids[-1]}\n"
+                f"    timeout: 10000\n- assertVisible:\n    id: {ids[-1]}\n")
+        call_tool("write_file", {"path": rel, "content": flow})
+        return call_tool("lint_flow", {"path": rel}).splitlines()[0] + f": wrote {rel}"
+    if prompt == "s7_fix_flow":
+        rel = re.search(r"^Flow file: (\S+)", user, re.M).group(1)
+        text = call_tool("read_file", {"path": rel})
+        if "FAKE_GIVE_UP" in text:
+            call_tool("give_up", {"cause": "app_bug", "reason": "The app shows another screen (fake)"})
+            return "Gave up"
+        call_tool("write_file", {"path": rel, "content": text.replace("# FAKE_FAIL\n", "")})
+        call_tool("lint_flow", {"path": rel})
+        return "Removed the failing step"
+    raise ValueError(f"fake agent has no behaviour for prompt {prompt}")

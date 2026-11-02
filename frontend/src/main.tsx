@@ -23,7 +23,7 @@ function Shell() {
             Test Pilot
             <span className="text-sm font-normal text-slate-400">Sharpsell</span>
           </Link>
-          <span className="text-xs text-slate-400">v0.3 · M1–M4</span>
+          <span className="text-xs text-slate-400">v0.4 · M1–M5</span>
         </div>
       </header>
       <main className="mx-auto max-w-7xl px-6 py-8">

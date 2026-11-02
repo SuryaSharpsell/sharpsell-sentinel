@@ -32,6 +32,14 @@ web_screen_size = "1440x900"
 # Git branch step 9 starts testpilot/<feature> from ("" = the app repo's current HEAD commit)
 base_branch = ""
 
+# Steps 5-7: element IDs, writing flows and verifying them (M5).
+[flows]
+code_path = ""            # app-repo folder with the feature's code, e.g. "sharpsell/lib/smartsell/features/commwiz/share_flow" ("" = whole repo)
+priorities = ["P0"]       # which approved auto_e2e cases get flows by default (change the pick on the Flows tab)
+max_cases = 10            # at most this many by default; each flow is run 3+ times per platform in step 7
+tries = 5                 # step 7: failed runs (each followed by an AI fix) before a platform is blocked
+passes = 3                # step 7: passes in a row that make a flow "passed"
+
 # The two apps under test. `ids` = app IDs / bundle IDs a build may have.
 # A build whose ID is not listed only gives a warning; add the ID here if it is correct.
 [apps.common]

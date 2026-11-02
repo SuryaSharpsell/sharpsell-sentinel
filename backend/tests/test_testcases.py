@@ -157,7 +157,7 @@ def test_approve_resumes_pipeline_and_locks_version(client, sample_pdf):
     steps = {s["key"]: s for s in job["steps"]}
     assert job["status"] == "done"
     assert steps["s4_review"]["status"] == "done" and steps["s4_review"]["summary"] == "v1 approved"
-    assert steps["s5_ids"]["status"] == "skipped"
+    assert all(steps[k]["status"] == "done" for k in ("s5_ids", "s6_write_flows", "s7_verify"))
     v = client.get(f"/api/jobs/{job_id}/testcases/versions").json()[0]
     assert v["approved_at"] and v["locked"]
 

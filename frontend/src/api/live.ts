@@ -39,6 +39,11 @@ export function useJobLive(jobId: string) {
         qc.invalidateQueries({ queryKey: ["run"] });
         if (types.has("run.finished")) qc.invalidateQueries({ queryKey: ["flows", jobId] });
       }
+      if (types.has("flow.state") || (types.has("step.status") && fresh.some((e) => e.step && ["s5_ids", "s6_write_flows", "s7_verify"].includes(e.step)))) {
+        qc.invalidateQueries({ queryKey: ["generated", jobId] });
+        qc.invalidateQueries({ queryKey: ["genflow"] });
+        qc.invalidateQueries({ queryKey: ["ids", jobId] });
+      }
       if ([...types].some((t) => t.startsWith("testcases."))) {
         qc.invalidateQueries({ queryKey: ["plan", jobId] });
         qc.invalidateQueries({ queryKey: ["versions", jobId] });

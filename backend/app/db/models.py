@@ -1,4 +1,4 @@
-"""Database tables. M1-M4 tables are live; M5 tables (flows, id_contract) are added in M5.
+"""Database tables.
 
 JSON-shaped fields are stored as text (`*_json`) and read with json.loads.
 """
@@ -27,6 +27,7 @@ class Job(SQLModel, table=True):
     id: str = Field(default_factory=lambda: new_id("j"), primary_key=True)
     name: str
     feature_key: str  # e.g. "CW" -> REQ-CW-01, TC-CW-001
+    code_path: str | None = None  # app-repo folder with this feature's code (step 5); None = config [flows] code_path
     app: str  # common | standalone | both
     environment: str
     dry_run: bool = False
@@ -169,7 +170,8 @@ class Run(SQLModel, table=True):
     app_id: str = ""
     install_build: bool = True  # install the job's build first if the device doesn't have it
     headless: bool = False  # web only
-    source: str = "manual"  # manual (run panel) | s8_run (pipeline)
+    source: str = "manual"  # manual (run panel) | s8_run | s7_verify (pipeline)
+    suite_dir: str | None = None  # run from this suite folder instead of the app repo's (Test Pilot's draft flows)
     passed: int = 0
     failed: int = 0
     exit_code: int | None = None
@@ -192,3 +194,35 @@ class RunResult(SQLModel, table=True):
     error: str | None = None
     screenshot_path: str | None = None  # failure shot, else the flow's own takeScreenshot
     evidence_dir: str | None = None
+
+
+class IdContract(SQLModel, table=True):
+    """Step 5: one UI element an automated case needs, and its semantics ID (in the app code or proposed)."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    job_id: str = Field(index=True, foreign_key="job.id")
+    screen: str = ""
+    element: str = ""
+    semantics_id: str
+    exists_in_code: bool = False
+    code_path: str | None = None  # file:line where the ID is defined
+    used_in_code: bool = False  # some widget uses the constant (defined but unused can't be found by Maestro)
+    tc_ids_json: str = "[]"  # cases that need it
+    proposed_constant: str | None = None  # name for the IDs file when it doesn't exist yet
+
+
+class Flow(SQLModel, table=True):
+    """Steps 6-7: one Maestro flow Test Pilot wrote for one test case, and how verifying it went."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    job_id: str = Field(index=True, foreign_key="job.id")
+    tc_id: str
+    path: str  # relative to the draft suite folder, e.g. commwiz-share-flow/tc_csf_001.yaml
+    web_path: str | None = None  # web wrapper, when the case runs on web
+    state: str = "drafting"  # drafting | ready | running | fixing | passed | blocked
+    attempts: int = 0  # fixes made in step 7, all platforms
+    last_error: str | None = None
+    blocked_reason: str | None = None  # missing_id | app_bug | test_data | environment | lint
+    lint_json: str = "[]"
+    platform_results_json: str = "{}"  # platform -> {status, passes, tries, run_id, error}
+    updated_at: datetime = Field(default_factory=now)

@@ -1,6 +1,7 @@
 """Shapes the AI must return. Validated with pydantic; invalid output is retried once."""
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -89,3 +90,48 @@ class DroppedUploaded(BaseModel):
 class PlanOut(BaseModel):
     cases: list[CaseItem]
     dropped_uploaded: list[DroppedUploaded] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------- step 5: element IDs
+
+
+class ElementItem(BaseModel):
+    screen: str = ""
+    element: str
+    semantics_id: str
+    existing: bool = False  # the model's guess; code checks it against the app code
+
+    @field_validator("semantics_id")
+    @classmethod
+    def _id(cls, v: str) -> str:
+        v = v.strip()
+        if not re.fullmatch(r"[a-z0-9_]+(\{[a-z_]+\}[a-z0-9_]*)?", v):
+            raise ValueError(f"semantics_id must be snake_case (got {v!r})")
+        return v
+
+
+class CaseElements(BaseModel):
+    tc_id: str
+    elements: list[ElementItem]
+
+
+class IdsOut(BaseModel):
+    cases: list[CaseElements]
+
+
+# ---------------------------------------------------------------- step 7: why a flow is blocked
+
+BLOCK_CAUSES = ("missing_id", "app_bug", "test_data", "environment")
+
+
+class FailureLabel(BaseModel):
+    cause: str
+    reason: str
+
+    @field_validator("cause")
+    @classmethod
+    def _cause(cls, v: str) -> str:
+        v = v.strip().lower()
+        if v not in BLOCK_CAUSES:
+            raise ValueError(f"cause must be one of {', '.join(BLOCK_CAUSES)}")
+        return v

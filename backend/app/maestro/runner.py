@@ -93,6 +93,11 @@ def build_for(job_id: str, platform: str) -> tuple[Path, str] | None:
     return (apps[0], inp.sha256 or "") if apps else None
 
 
+def suite_for(run: Run) -> Path:
+    """Folder the run starts in: Test Pilot's draft suite for its own flows, else the app repo's suite."""
+    return Path(run.suite_dir) if run.suite_dir else get_settings().maestro_dir
+
+
 def build_command(run: Run, out: Path, web_url: str | None) -> list[str]:
     st = get_settings()
     cmd = [maestro_bin() or "maestro"]
@@ -252,11 +257,11 @@ class RunManager:
 
         cancelled = run_id in self._cancelled
         # evidence.html with the suite's own script (unchanged), then results from commands.json
-        script = get_settings().maestro_dir / "make_evidence_report.py"
+        script = suite_for(run) / "make_evidence_report.py"
         if script.exists() and (out / "evidence").exists():
             rep = await asyncio.create_subprocess_exec(
                 shutil.which("python3") or sys.executable, "-I", str(script), str(out),
-                cwd=str(get_settings().maestro_dir), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+                cwd=str(suite_for(run)), stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
             rep_out, _ = await rep.communicate()
             (out / "evidence-report.txt").write_bytes(rep_out or b"")
         results = parse_run(out)
@@ -285,7 +290,7 @@ class RunManager:
         """One `maestro test` process: streams flow results and live steps as events. Returns (exit code, last output lines)."""
         env = {**os.environ, "PATH": f"{Path.home() / '.maestro' / 'bin'}:{os.environ.get('PATH', '')}"}
         proc = await asyncio.create_subprocess_exec(
-            *cmd, cwd=str(get_settings().maestro_dir), env=env,
+            *cmd, cwd=str(suite_for(run)), env=env,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
         )
         self._procs[run_id] = proc

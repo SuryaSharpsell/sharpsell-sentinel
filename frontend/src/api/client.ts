@@ -176,6 +176,77 @@ export interface Device {
   os: string;
 }
 
+// ---------------------------------------------------------------- steps 5-7 (M5)
+export interface IdElement {
+  semantics_id: string;
+  screen: string;
+  element: string;
+  exists_in_code: boolean;
+  used_in_code: boolean;
+  code_path: string | null;
+  test_cases: string[];
+  proposed_constant: string | null;
+}
+
+export interface IdContract {
+  code_path: string;
+  code_path_from: "job" | "config";
+  elements: IdElement[];
+  missing: number;
+  unused: number;
+  has_patch: boolean;
+}
+
+export type GenState = "drafting" | "ready" | "running" | "fixing" | "passed" | "blocked";
+
+export interface PlatformResult {
+  status: "passed" | "blocked";
+  passes?: number;
+  tries: number;
+  run_id: number;
+  cause?: string;
+  reason?: string;
+}
+
+export interface LintIssue {
+  rule: number;
+  level: "error" | "warning";
+  message: string;
+  line: number | null;
+}
+
+export interface GenFlow {
+  id: number;
+  tc_id: string;
+  title: string;
+  priority: string;
+  platforms: string[];
+  path: string;
+  web_path: string | null;
+  state: GenState;
+  attempts: number;
+  last_error: string | null;
+  blocked_reason: string | null;
+  platform_results: Partial<Record<Platform, PlatformResult>>;
+  lint: LintIssue[];
+  updated_at: string;
+}
+
+export interface GenFlowDetail extends GenFlow {
+  yaml: string | null;
+  web_yaml: string | null;
+  runs: { id: number; platform: Platform; status: string; source: string; error: string; started_at: string | null }[];
+}
+
+export interface Generated {
+  candidates: { tc_id: string; title: string; priority: string; platforms: string[]; selected: boolean; state: GenState | null }[];
+  flows: GenFlow[];
+  defaults: { priorities: string[]; max_cases: number; tries: number; passes: number };
+  custom_selection: boolean;
+  plan_approved: boolean;
+  metrics: { flows: number; passed: number; blocked: Record<string, number>; first_run_pass_rate_pct: number | null; fix_attempts: number } | null;
+}
+
 export interface Flow {
   file: string;
   stem: string;
@@ -299,6 +370,14 @@ export const api = {
     request<Run>(`/api/jobs/${id}/runs`, json("POST", body)),
   cancelRun: (runId: number) => request<{ ok: boolean }>(`/api/runs/${runId}/cancel`, { method: "POST" }),
   maestroStudio: () => request<{ ok: boolean; message: string }>("/api/tools/maestro-studio", { method: "POST" }),
+  ids: (id: string) => request<IdContract>(`/api/jobs/${id}/ids`),
+  idPatchUrl: (id: string) => `/api/jobs/${id}/ids/patch`,
+  setCodePath: (id: string, code_path: string | null) =>
+    request<{ ok: boolean; code_path: string | null }>(`/api/jobs/${id}/code-path`, json("PATCH", { code_path })),
+  generated: (id: string) => request<Generated>(`/api/jobs/${id}/generated`),
+  setSelection: (id: string, tc_ids: string[], write: boolean) =>
+    request<{ tc_ids: string[]; started: boolean }>(`/api/jobs/${id}/generated/selection`, json("PUT", { tc_ids, write })),
+  generatedFlow: (flowId: number) => request<GenFlowDetail>(`/api/generated-flows/${flowId}`),
   exportUrl: (id: string, format: "xlsx" | "csv", version: string, compare?: string) =>
     `/api/jobs/${id}/testcases/export?format=${format}&version=${version}${compare ? `&compare=${compare}` : ""}`,
 };

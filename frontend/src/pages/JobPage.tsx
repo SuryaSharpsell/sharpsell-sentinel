@@ -112,7 +112,7 @@ export default function JobPage() {
         )}
         {tab === "requirements" && <Requirements jobId={id} />}
         {tab === "cases" && <JobTestCases job={job} />}
-        {tab === "flows" && <JobFlows jobId={id} events={events} />}
+        {tab === "flows" && <JobFlows jobId={id} events={events} jobRunning={job.running} />}
       </div>
     </div>
   );
