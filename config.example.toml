@@ -46,7 +46,8 @@ fast = "claude"
 base_url = "http://127.0.0.1:11434/v1"
 api_key_env = ""          # only for servers that need a key; name of the env var holding it
 vision = false            # true if the write model reads images (then step 7 fixes also get the failure screenshot)
-timeout = 900             # seconds per request
+timeout = 900             # seconds the server may send nothing (replies stream, so long replies are fine)
+thinking = false          # true lets Qwen3-style models reason first: several times slower
 
 [local.models]            # `ollama pull <name>` each one first
 plan = "qwen3:30b"

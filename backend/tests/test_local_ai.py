@@ -139,3 +139,36 @@ def test_ai_status_and_new_job_choice(client, sample_pdf, local_server):
     job = client.post("/api/jobs", data=data, files=files).json()
     assert job["ai"]["choice"] == "local"
     assert client.post("/api/jobs", data={**data, "ai_provider": "gpt"}, files=files).status_code == 400
+
+
+def test_streamed_replies_and_thinking_off(client, sample_pdf, monkeypatch):
+    """Ollama streams: content and tool-call deltas are joined, usage comes in the last chunk; thinking is off."""
+    from app.agents import claude, local
+
+    sent = []
+
+    def sse(*chunks):
+        return "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        sent.append(body)
+        if body.get("tools"):
+            text = sse({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "write_file", "arguments": '{"path": '}}]}}]},
+                       {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"arguments": '"a.yaml"}'}}]}, "finish_reason": "tool_calls"}]},
+                       {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 3}})
+        else:
+            text = sse({"choices": [{"delta": {"content": '{"answer": '}}]},
+                       {"choices": [{"delta": {"content": '"streamed"}'}, "finish_reason": "stop"}]},
+                       {"choices": [], "usage": {"prompt_tokens": 4, "completion_tokens": 6}})
+        return httpx.Response(200, text=text, headers={"content-type": "text/event-stream"})
+
+    monkeypatch.setattr(local, "_client", lambda: httpx.Client(base_url="http://local.test/v1", transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(claude, "_fake", None)
+    text, usage, stop = local.chat("qwen3:30b", "sys", [{"role": "user", "content": "hi"}], 100)
+    assert text == '{"answer": "streamed"}' and usage.output_tokens == 6 and stop == "end_turn"
+    assert sent[0]["stream"] and sent[0]["reasoning_effort"] == "none"
+    msgs = local.start_messages("sys", "go")
+    _, calls, usage, _ = local.agent_turn("qwen3-coder:30b", msgs, [{"type": "function", "function": {"name": "write_file"}}], 100)
+    assert calls == [("c1", "write_file", {"path": "a.yaml"})] and usage.input_tokens == 5
+    assert msgs[-1]["tool_calls"][0]["function"]["arguments"] == '{"path": "a.yaml"}'

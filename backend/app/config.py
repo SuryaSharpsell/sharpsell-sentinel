@@ -45,7 +45,8 @@ class Settings:
     local_api_key_env: str = ""
     local_models: dict[str, str] = field(default_factory=dict)  # model kind -> local model name
     local_vision: bool = False  # the local write model accepts images (step 7 screenshots)
-    local_timeout: int = 900  # seconds per request; local models are slow on long prompts
+    local_timeout: int = 900  # seconds the server may go silent (replies stream, so a slow but steady reply is fine)
+    local_thinking: bool = False  # let reasoning models (Qwen3) think first: much slower, rarely better JSON here
 
     @property
     def maestro_dir(self) -> Path:
@@ -131,4 +132,5 @@ def get_settings() -> Settings:
                       **{k: str(v) for k, v in raw.get("local", {}).get("models", {}).items()}},
         local_vision=bool(raw.get("local", {}).get("vision", False)),
         local_timeout=int(raw.get("local", {}).get("timeout", 900)),
+        local_thinking=bool(raw.get("local", {}).get("thinking", False)),
     )

@@ -42,25 +42,70 @@ def _content(blocks, vision: bool):
 
 
 def _post(body: dict) -> dict:
+    """Streams the reply, so the timeout is for silence, not for the whole reply: a long requirements list at
+    20-30 tokens/s takes minutes but never stalls. Returns the same shape as a non-streamed completion."""
     st = get_settings()
     model = body["model"]
+    body = {**body, "stream": True, "stream_options": {"include_usage": True}}
+    if not st.local_thinking:
+        body["reasoning_effort"] = "none"  # Ollama: no <think> phase; servers without the field ignore it
     try:
-        with _client() as c:
-            r = c.post("/chat/completions", json=body)
+        with _client() as c, c.stream("POST", "/chat/completions", json=body) as r:
+            r.read() if r.status_code >= 400 or "event-stream" not in r.headers.get("content-type", "") else None
+            if r.status_code == 404 or (r.status_code >= 400 and "not found" in r.text.lower()):
+                raise StepError(f"The local model '{model}' isn't installed. Run: ollama pull {model}   (then click Retry)")
+            if r.status_code >= 400:
+                raise StepError(f"The local model server refused the request (HTTP {r.status_code}): {r.text[:300]}")
+            if "event-stream" in r.headers.get("content-type", ""):
+                return _collect(r.iter_lines())
+            try:
+                return r.json()  # a server that ignores stream
+            except ValueError as e:
+                raise StepError(f"The local model server sent something that isn't JSON: {r.text[:200]}") from e
     except httpx.ConnectError as e:
         raise StepError(f"Can't reach the local model server at {st.local_base_url}. Start it (open the Ollama app, or "
                         "`ollama serve`), then click Retry. Or switch this job's AI back to Claude.") from e
     except httpx.TimeoutException as e:
-        raise StepError(f"The local model {model} took longer than {st.local_timeout}s. Use a smaller model, or raise "
-                        "[local] timeout in config.toml, then Retry.") from e
-    if r.status_code == 404 or (r.status_code >= 400 and "not found" in r.text.lower()):
-        raise StepError(f"The local model '{model}' isn't installed. Run: ollama pull {model}   (then click Retry)")
-    if r.status_code >= 400:
-        raise StepError(f"The local model server refused the request (HTTP {r.status_code}): {r.text[:300]}")
-    try:
-        return r.json()
-    except ValueError as e:
-        raise StepError(f"The local model server sent something that isn't JSON: {r.text[:200]}") from e
+        raise StepError(f"The local model {model} sent nothing for {st.local_timeout}s. Check that Ollama isn't stuck "
+                        "(`ollama ps`), use a smaller model, or raise [local] timeout in config.toml, then Retry.") from e
+
+
+def _collect(lines) -> dict:
+    """Server-sent chat.completion.chunk events -> one chat.completion dict (content, tool calls, usage)."""
+    text: list[str] = []
+    calls: dict[int, dict] = {}
+    finish, usage = None, None
+    for line in lines:
+        if not line.startswith("data:"):
+            continue
+        payload = line[5:].strip()
+        if payload == "[DONE]":
+            break
+        try:
+            chunk = json.loads(payload)
+        except ValueError:
+            continue
+        if chunk.get("error"):
+            raise StepError(f"The local model server stopped with an error: {str(chunk['error'])[:300]}")
+        usage = chunk.get("usage") or usage
+        for ch in chunk.get("choices") or []:
+            delta = ch.get("delta") or {}
+            text.append(delta.get("content") or "")
+            for i, tc in enumerate(delta.get("tool_calls") or []):
+                slot = calls.setdefault(tc.get("index", i), {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                slot["id"] = tc.get("id") or slot["id"]
+                fn = tc.get("function") or {}
+                slot["function"]["name"] += fn.get("name") or ""
+                args = fn.get("arguments")
+                if isinstance(args, dict):
+                    slot["function"]["arguments"] = args
+                elif args:
+                    slot["function"]["arguments"] += args
+            finish = ch.get("finish_reason") or finish
+    msg = {"role": "assistant", "content": "".join(text)}
+    if calls:
+        msg["tool_calls"] = [calls[k] for k in sorted(calls)]
+    return {"choices": [{"message": msg, "finish_reason": finish}], "usage": usage or {}}
 
 
 def _usage(data: dict) -> SimpleNamespace:
