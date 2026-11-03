@@ -103,6 +103,11 @@ def lint_text(text: str, *, file_name: str = "flow.yaml", tc_id: str | None = No
         issues.append(Issue(1, "error", "appId must be ${APP_ID} (or an expression on it), not a literal app ID",
                             _line_of(text, "appId")))
 
+    misplaced = [k for c in body if isinstance(c, dict) for k in c if k in ("name", "tags", "appId", "url", "env")]
+    if misplaced:
+        return [Issue(0, "error", f"{', '.join(sorted(set(misplaced)))} belong in the config section ABOVE the `---` line "
+                      "(next to appId), not in the command list below it. The part after `---` is only a list of commands "
+                      "like `- tapOn: ...`. Rewrite the whole file in that shape.", _line_of(text, misplaced[0] + ":"))]
     tags = [str(t) for t in head.get("tags") or []]
     if not subflow:
         name = str(head.get("name", ""))

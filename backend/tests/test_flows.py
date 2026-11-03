@@ -62,6 +62,8 @@ def test_lint_conventions():
     assert rules(GOOD.replace("- tapOn: { id: share_recent_0 }", "- tapOn: { id: share_send_button }")) == {8}
     assert rules(GOOD.replace("[SF,", "[sends-message, SF,").replace("share_recent_0", "share_send_button")) == set()
     assert rules("appId: ${APP_ID}\n---\n- tapOn: [unclosed") == {0}
+    misplaced = lint.lint_text("appId: ${APP_ID}\n---\n- name: TC-SF-014: x\n  tags: [SF]\n- tapOn: { id: a_b }\n")
+    assert len(misplaced) == 1 and "ABOVE the `---` line" in misplaced[0].message
     assert rules("appId: ${APP_ID}\n---\n- tapOn: { id: a_b }\n", subflow=True) == set()  # subflows: no name/tags/end rules
 
 
