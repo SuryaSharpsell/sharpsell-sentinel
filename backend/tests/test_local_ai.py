@@ -172,3 +172,34 @@ def test_streamed_replies_and_thinking_off(client, sample_pdf, monkeypatch):
     _, calls, usage, _ = local.agent_turn("qwen3-coder:30b", msgs, [{"type": "function", "function": {"name": "write_file"}}], 100)
     assert calls == [("c1", "write_file", {"path": "a.yaml"})] and usage.input_tokens == 5
     assert msgs[-1]["tool_calls"][0]["function"]["arguments"] == '{"path": "a.yaml"}'
+
+
+def test_a_looping_reply_is_cut_and_retried_once(client, sample_pdf, monkeypatch):
+    from app.agents import claude, local
+    from app.engine.context import StepError
+
+    sent = []
+    loop_twice = {"n": 2}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        sent.append(body)
+        if loop_twice["n"]:
+            loop_twice["n"] -= 1
+            piece = {"choices": [{"delta": {"content": '{"text": "The share button opens the sheet", "screen": "Share"}, '}}]}
+            chunks = [{"choices": [{"delta": {"content": '{"requirements": ['}}]}] + [piece] * 3000
+        else:
+            chunks = [{"choices": [{"delta": {"content": '{"answer": "ok"}'}, "finish_reason": "stop"}]}]
+        text = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks) + "data: [DONE]\n\n"
+        return httpx.Response(200, text=text, headers={"content-type": "text/event-stream"})
+
+    monkeypatch.setattr(local, "_client", lambda: httpx.Client(base_url="http://local.test/v1", transport=httpx.MockTransport(handler)))
+    monkeypatch.setattr(claude, "_fake", None)
+    loop_twice["n"] = 1
+    text, _, _ = local.chat("qwen3:30b", "sys", [{"role": "user", "content": "hi"}], 100)
+    assert text == '{"answer": "ok"}' and len(sent) == 2
+    assert "presence_penalty" not in sent[0] and sent[1]["presence_penalty"] == 1.5
+    loop_twice["n"] = 2
+    with pytest.raises(StepError, match="repeating itself"):
+        local.chat("qwen3:30b", "sys", [{"role": "user", "content": "hi"}], 100)
+    assert not local.looping('{"requirements": [' + ", ".join(f'{{"id": "REQ-{i}", "text": "Item {i} is shown"}}' for i in range(300)))

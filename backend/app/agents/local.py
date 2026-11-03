@@ -41,6 +41,22 @@ def _content(blocks, vision: bool):
     return parts
 
 
+class Looping(Exception):
+    """The model repeats the same text over and over (Qwen does this at low temperature) and would run to max_tokens."""
+
+
+LOOP_WINDOW = 400  # the last this-many characters, seen this many times before, is a loop
+LOOP_REPEATS = 3
+# Qwen's advice against endless repetition; used for the second try after a loop
+ANTI_LOOP = {"temperature": 0.7, "top_p": 0.8, "presence_penalty": 1.5}
+
+
+def looping(text: str) -> bool:
+    if len(text) < LOOP_WINDOW * (LOOP_REPEATS + 1):
+        return False
+    return text.count(text[-LOOP_WINDOW:]) > LOOP_REPEATS
+
+
 def _post(body: dict) -> dict:
     """Streams the reply, so the timeout is for silence, not for the whole reply: a long requirements list at
     20-30 tokens/s takes minutes but never stalls. Returns the same shape as a non-streamed completion."""
@@ -57,17 +73,24 @@ def _post(body: dict) -> dict:
             if r.status_code >= 400:
                 raise StepError(f"The local model server refused the request (HTTP {r.status_code}): {r.text[:300]}")
             if "event-stream" in r.headers.get("content-type", ""):
-                return _collect(r.iter_lines())
-            try:
-                return r.json()  # a server that ignores stream
-            except ValueError as e:
-                raise StepError(f"The local model server sent something that isn't JSON: {r.text[:200]}") from e
+                try:
+                    return _collect(r.iter_lines())
+                except Looping:
+                    if body.get("presence_penalty"):
+                        raise StepError(f"The local model {model} kept repeating itself, twice. Retry, or use Claude "
+                                        "for this step (AI menu at the top of the job).") from None
+            else:
+                try:
+                    return r.json()  # a server that ignores stream
+                except ValueError as e:
+                    raise StepError(f"The local model server sent something that isn't JSON: {r.text[:200]}") from e
     except httpx.ConnectError as e:
         raise StepError(f"Can't reach the local model server at {st.local_base_url}. Start it (open the Ollama app, or "
                         "`ollama serve`), then click Retry. Or switch this job's AI back to Claude.") from e
     except httpx.TimeoutException as e:
         raise StepError(f"The local model {model} sent nothing for {st.local_timeout}s. Check that Ollama isn't stuck "
                         "(`ollama ps`), use a smaller model, or raise [local] timeout in config.toml, then Retry.") from e
+    return _post({**body, **ANTI_LOOP})  # it looped: once more with sampling that discourages repeats
 
 
 def _collect(lines) -> dict:
@@ -91,6 +114,8 @@ def _collect(lines) -> dict:
         for ch in chunk.get("choices") or []:
             delta = ch.get("delta") or {}
             text.append(delta.get("content") or "")
+            if len(text) % 200 == 0 and looping("".join(text)):
+                raise Looping
             for i, tc in enumerate(delta.get("tool_calls") or []):
                 slot = calls.setdefault(tc.get("index", i), {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
                 slot["id"] = tc.get("id") or slot["id"]
