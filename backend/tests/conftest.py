@@ -40,11 +40,14 @@ def make_app_repo(root: Path) -> Path:
         "abstract final class ShareSemanticsIds {\n  static const String _p = 'share';\n"
         "  /// Share button on the poster.\n  static const String button = '${_p}_button';\n"
         "  static const String unused = '${_p}_unused';\n"
-        "  static String recent(int index) => '${_p}_recent_$index';\n}\n")
+        "  static String recent(int index) => '${_p}_recent_$index';\n"
+        "  static String step(ShareStep step) => '${_p}_step_${_snake(step.name)}';\n}\n")
+    (code / "share_step.dart").write_text("/// Steps.\nenum ShareStep {\n  selectRecipient,\n\n  /// Confirm or add.\n  recipientDetails,\n  templates,\n}\n")
     (code / "share_widget.dart").write_text(
         "Widget build() => Semantics(identifier: ShareSemanticsIds.button, child: x);\n"
         "Widget row(int i) => Semantics(identifier: ShareSemanticsIds.recent(i), child: y);\n"
-        "Widget other() => Semantics(identifier: 'share_literal_title', child: z);\n")
+        "Widget other() => Semantics(identifier: 'share_literal_title', child: z);\n"
+        "Widget body(ShareStep s) => Semantics(identifier: ShareSemanticsIds.step(s), child: w);\n")
     (suite / "make_evidence_report.py").write_text(
         "import sys, pathlib\nrun = pathlib.Path(sys.argv[1])\n"
         "names = [p.parent.name for p in (run / 'evidence').rglob('commands.json')]\n"

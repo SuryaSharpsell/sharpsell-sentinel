@@ -4,6 +4,8 @@ Two sources, as the CommWiz share flow uses them:
 - IDs files: `abstract final class XSemanticsIds { static const String _p = 'commwiz_share'; ... }` with
   constants (`static const String close = '${_p}_close';`) and functions for repeated rows
   (`static String recentRecipient(int index) => '${_p}_recent_recipient_$index';`, a pattern here).
+  A function over an enum (`step(CommwizShareStep step) => '${_p}_step_${_snake(step.name)}'`) is expanded
+  to one ID per enum value, read from the enum in the app code, so a made-up step name counts as missing.
 - Literal `Semantics(identifier: 'some_id', ...)` in widgets.
 Flutter reports the identifier as resource-id (Android) / accessibilityIdentifier (iOS), so Maestro's `id:`
 selects it. A constant no widget uses is still invisible to Maestro, so usage is checked too.
@@ -28,6 +30,8 @@ class SemanticsId:
     pattern: bool = False
     used: bool = False
     doc: str = ""
+    enum_type: str = ""  # function over an enum: its type, expanded by scan()
+    snake: bool = False  # the enum value goes through _snake (camelCase -> snake_case)
 
     def matches(self, value: str) -> bool:
         if not self.pattern:
@@ -95,8 +99,13 @@ def parse_ids_file(text: str, rel: str) -> IdsFile | None:
         if cm or fm:
             name, body = (cm or fm).group(1), (cm or fm).group(2)
             value, variable = _resolve(body, consts)
-            f.ids.append(SemanticsId(value, f"{f.class_name}.{name}", rel, i, pattern=variable or bool(fm),
-                                     doc=" ".join(doc)[:200]))
+            sid = SemanticsId(value, f"{f.class_name}.{name}", rel, i, pattern=variable or bool(fm), doc=" ".join(doc)[:200])
+            if fm:
+                param = re.search(r"\(\s*([A-Z]\w*)\s+(\w+)\s*\)", s)
+                if param and param.group(1) not in ("String", "int", "double", "num", "Object"):
+                    sid.enum_type = param.group(1)
+                    sid.snake = bool(re.search(rf"_snake\(\s*{param.group(2)}\.name\s*\)", body))
+            f.ids.append(sid)
         if s and not s.startswith("///"):
             doc = []
     return f
@@ -112,7 +121,7 @@ def scan(repo: Path, folder: str = "") -> tuple[list[IdsFile], list[SemanticsId]
             continue
         if parsed and parsed.ids:
             files.append(parsed)
-    ids = [i for f in files for i in f.ids]
+    ids = _expand_enums(repo, [i for f in files for i in f.ids])
     code_folder = folder or (str(Path(files[0].path).parents[1]) if files else "")
     dart = [d for d in _git_files(repo, code_folder, ("*.dart",)) if d not in {f.path for f in files}]
     sources = {}
@@ -122,7 +131,7 @@ def scan(repo: Path, folder: str = "") -> tuple[list[IdsFile], list[SemanticsId]
         except OSError:
             pass
     for i in ids:
-        member = i.constant.split(".", 1)[1]
+        member = i.constant.split(".", 1)[1].split("(", 1)[0]
         cls = i.constant.split(".", 1)[0]
         i.used = any(re.search(rf"\b{re.escape(cls)}\.{re.escape(member)}\b", t) for t in sources.values())
     for rel, t in sources.items():
@@ -130,6 +139,51 @@ def scan(repo: Path, folder: str = "") -> tuple[list[IdsFile], list[SemanticsId]
             line = t.count("\n", 0, m.start()) + 1
             ids.append(SemanticsId(m.group(1), "", rel, line, used=True))
     return files, ids
+
+
+def enum_values(repo: Path, enum_type: str) -> list[str] | None:
+    """Values of `enum <enum_type> { a, b(...), c; ... }` anywhere in the repo's Dart code, or None if not found."""
+    try:
+        out = subprocess.run(["git", "-C", str(repo), "grep", "-l", "-E", rf"enum[[:space:]]+{enum_type}([^A-Za-z0-9_]|$)", "--", "*.dart"],
+                             capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    for rel in out.stdout.splitlines():
+        try:
+            text = (repo / rel).read_text(errors="replace")
+        except OSError:
+            continue
+        m = re.search(rf"enum\s+{enum_type}\b[^{{]*\{{", text)
+        if not m:
+            continue
+        body = re.sub(r"//[^\n]*|/\*.*?\*/", "", text[m.end():], flags=re.S)
+        body = re.split(r"[;}]", body, maxsplit=1)[0]
+        body = re.sub(r"\([^()]*\)", "", body)  # enhanced enums: value(args)
+        body = re.sub(r"@\w+(\.\w+)*", "", body)  # annotations
+        names = [v.strip() for v in body.split(",") if re.fullmatch(r"\s*[a-zA-Z_]\w*\s*", v)]
+        if names:
+            return names
+    return None
+
+
+def _snake(name: str) -> str:
+    return re.sub(r"[A-Z]", lambda m: "_" + m.group(0).lower(), name)
+
+
+def _expand_enums(repo: Path, ids: list[SemanticsId]) -> list[SemanticsId]:
+    """Replace each ID function over an enum by one concrete ID per value; keep the pattern if the enum isn't found."""
+    out: list[SemanticsId] = []
+    for i in ids:
+        values = enum_values(repo, i.enum_type) if i.enum_type else None
+        if not values:
+            out.append(i)
+            continue
+        slot = re.search(r"\{[a-zA-Z_]+\}", i.id)
+        for v in values:
+            concrete = i.id[: slot.start()] + (_snake(v) if i.snake else v) + i.id[slot.end():] if slot else i.id
+            out.append(SemanticsId(concrete, f"{i.constant}({i.enum_type}.{v})", i.file, i.line, pattern=False,
+                                   doc=i.doc))
+    return out
 
 
 def find(ids: list[SemanticsId], value: str) -> SemanticsId | None:

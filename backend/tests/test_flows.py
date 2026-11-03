@@ -80,6 +80,10 @@ def test_semantics_scan_and_patch():
     assert by["share_literal_title"].used and by["share_literal_title"].constant == ""
     assert semantics.find(ids, "share_recent_3").constant == "ShareSemanticsIds.recent"
     assert semantics.find(ids, "share_offline_banner") is None
+    # a function over an enum becomes one ID per enum value, so a made-up step name is missing
+    assert by["share_step_recipient_details"].constant == "ShareSemanticsIds.step(ShareStep.recipientDetails)"
+    assert by["share_step_select_recipient"].used and "share_step_{step}" not in by
+    assert semantics.find(ids, "share_step_confirm_recipient") is None
     patch = semantics.proposed_patch(repo, files[0], [{"semantics_id": "share_offline_banner", "screen": "Main",
                                                        "element": "Offline banner", "constant": "offlineBanner"}])
     assert "+  static const String offlineBanner = '${_p}_offline_banner';" in patch
