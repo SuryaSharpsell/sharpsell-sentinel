@@ -4,6 +4,11 @@ Requirements go to the AI a few at a time (prompt s3_plan, which includes rubric
 batches didn't use go through one more call (s3_uploaded) so none are lost. Code check: every requirement
 has at least one case (one fill-in call for any that don't), and every case has a type and reason (schema).
 
+With a local model, a review pass (prompt s3_classify) follows: small models copy one type and reason onto every
+case, so the model only answers yes/no questions per case and code applies the rubric order to them, adds the
+once-per-release manual check for each outside system (rule 2) and exploratory sessions for open questions (rule 6).
+Platforms are cut to the ones that have a build.
+
 Each AI reply is cached until the plan is saved, so retrying after a failure (e.g. out of API credits) only pays
 for the parts that didn't finish. The cache is cleared on success, so Regenerate writes a fresh plan.
 """
@@ -16,8 +21,8 @@ import shutil
 
 from sqlmodel import select
 
-from app.agents.claude import ask_json, cache_file
-from app.agents.schemas import CaseItem, PlanOut
+from app.agents.claude import ask_json, cache_file, route
+from app.agents.schemas import CaseItem, ClassifyOut, PlanOut
 from app.db import session
 from app.db.models import PrdGap, Requirement
 from app import versions
@@ -26,6 +31,7 @@ from app.engine.steps.s2_requirements import _screens_context
 
 BATCH = 8  # requirements per AI call; keeps each reply well under max_tokens
 MAX_TOKENS = 32000
+REVIEW_BATCH = 8  # cases per review call
 
 
 async def run(ctx: StepContext) -> StepResult:
@@ -52,10 +58,14 @@ def _answers(job_id: str) -> str:
     return "\n\n".join(parts)
 
 
-def _platforms(ctx: StepContext) -> str:
+def _built(ctx: StepContext) -> list[str]:
     p = ctx.job_dir / "artifacts" / "builds.json"
     builds = json.loads(p.read_text()) if p.exists() else []
-    have = sorted({b["platform"] for b in builds})
+    return sorted({b["platform"] for b in builds})
+
+
+def _platforms(ctx: StepContext) -> str:
+    have = _built(ctx)
     return f"Builds given for: {', '.join(have)}." if have else "No builds given yet; plan for android, ios and web."
 
 
@@ -91,13 +101,13 @@ def _cache_dir(ctx: StepContext):
     return ctx.job_dir / "artifacts" / "ai" / "s3_cache"
 
 
-def _ask(ctx: StepContext, prompt: str, user: str) -> tuple[PlanOut, bool]:
+def _ask(ctx: StepContext, prompt: str, user: str, schema=PlanOut):
     """Returns (reply, reused from cache)."""
     cache = cache_file(_cache_dir(ctx), prompt, "plan", user, ctx.job_id)
     reused = cache.exists()
     out = ask_json(
         job_id=ctx.job_id, step_key=ctx.step_key, model_kind="plan", prompt=prompt, user=user,
-        schema=PlanOut, max_tokens=MAX_TOKENS, raw_dir=ctx.artifacts_dir("ai"), cache=cache,
+        schema=schema, max_tokens=MAX_TOKENS, raw_dir=ctx.artifacts_dir("ai"), cache=cache,
     )
     return out, reused
 
@@ -163,7 +173,11 @@ def _run(ctx: StepContext) -> StepResult:
         if uncovered:
             raise StepError(f"The plan has no test case for {', '.join(uncovered)}. Retry, or answer the PRD gaps for them first.")
 
+    if route(ctx.job_id, "plan")[0] == "local":
+        collected = _review(ctx, collected, reqs)
+
     # Build rows: keep real uploaded IDs (e.g. "TC-12"), number the rest TC-<FEAT>-001...
+    built = _built(ctx)
     rows: list[tuple[str, dict, str | None]] = []
     used_ids: list[str] = []
     unknown: set[str] = set()
@@ -172,6 +186,8 @@ def _run(ctx: StepContext) -> StepResult:
         if c.from_uploaded and not src:
             ctx.warn(f"“{c.title}” refers to uploaded case {c.from_uploaded}, which doesn't exist; link removed")
         fields = versions.clean_fields(c.model_dump(exclude={"from_uploaded"}))
+        if built:
+            fields["platforms"] = [p for p in fields["platforms"] if p in built] or built
         unknown.update(r for r in fields["requirement_ids"] if r not in known)
         fields["requirement_ids"] = [r for r in fields["requirement_ids"] if r in known]
         keep = src and re.search(r"[A-Za-z]", src) and not re.fullmatch(r"U-\d+", src) and src not in used_ids
@@ -199,3 +215,104 @@ def _run(ctx: StepContext) -> StepResult:
 def _uncovered(cases: list[CaseItem], reqs: list[Requirement]) -> list[str]:
     covered = {r.upper() for c in cases for r in c.requirement_ids}
     return [r.req_id for r in reqs if r.req_id not in covered]
+
+
+# ---------------------------------------------------------------- review pass (local models)
+
+RULE_TEXT = re.compile(r"^\s*rule\s*\d\s*[:.-]\s*", re.I)
+
+
+def _open_gaps(job_id: str) -> list[PrdGap]:
+    with session() as s:
+        return list(s.exec(select(PrdGap).where(PrdGap.job_id == job_id, PrdGap.status == "open")).all())
+
+
+def _system_key(name: str) -> str:
+    """'Meta WhatsApp API', 'Meta webhooks' and 'Meta' are one system: one once-per-release check, not three."""
+    words = re.sub(r"[^a-z0-9 ]", " ", name.lower()).split()
+    words = [w for w in words if w not in ("the", "a", "an", "real", "external", "outside")]
+    return words[0] if words else ""
+
+
+def _review(ctx: StepContext, cases: list[CaseItem], reqs: list[Requirement]) -> list[CaseItem]:
+    by_id = {r.req_id: r for r in reqs}
+    gaps = _open_gaps(ctx.job_id)
+    batches = [cases[i : i + REVIEW_BATCH] for i in range(0, len(cases), REVIEW_BATCH)]
+    ctx.log(f"Checking the type and priority of {len(cases)} case(s) in {len(batches)} part(s)")
+    out_cases: list[CaseItem] = []
+    explore: list[CaseItem] = []
+    asked: set[str] = set()  # open questions an exploratory session already covers
+    systems: dict[str, tuple[str, CaseItem]] = {}  # outside system -> (name, first stubbed case)
+    for i, batch in enumerate(batches, start=1):
+        ctx.check_cancel()
+        ctx.progress(f"Checking case types, part {i} of {len(batches)}", i - 1, len(batches))
+        refs = [by_id[r].source_ref for c in batch for r in c.requirement_ids if r in by_id]
+        open_qs = [g.question for g in gaps if g.source_ref and any(g.source_ref in ref for ref in refs)]
+        blocks = []
+        for n, c in enumerate(batch, start=1):
+            req_text = "\n".join(f"  {r}: {by_id[r].title}. {by_id[r].text[:300]}" for r in c.requirement_ids if r in by_id)
+            blocks.append(f"Case {n}: {c.title}\n  Steps: {' > '.join(c.steps)[:500]}\n  Expected: {c.expected[:300]}"
+                          f"\n  Requirement:\n{req_text}")
+        user = "\n\n".join(blocks) + ("\n\nOpen questions about these requirements:\n" + "\n".join(f"- {q}" for q in open_qs)
+                                        if open_qs else "\n\nOpen questions about these requirements: none.")
+        user += f"\n\nThere are {len(batch)} cases: reply with all {len(batch)} in the `cases` list, numbered 1 to {len(batch)}."
+        out, _ = _ask(ctx, "s3_classify", user, ClassifyOut)
+        checks = {k.case: k for k in out.cases}
+        if len(checks) < len(batch):
+            ctx.warn(f"Part {i}: the model checked {len(checks)} of {len(batch)} cases; the rest keep their first type")
+        reviewed = []
+        for n, c in enumerate(batch, start=1):
+            k = checks.get(n)
+            if k is None or c.type == "manual_exploratory":
+                reviewed.append(c)
+                continue
+            why = RULE_TEXT.sub("", k.reason).strip()
+            upd = {"priority": min(c.priority, k.priority)}  # the more urgent of the two: a review alone tends to flatten P0s
+            if k.needs_human_judgement:
+                upd.update(type="manual_assisted", reason=f"Rule 1: {why}", automation_path=c.automation_path or
+                           "AI compares the screenshot with the Figma frame; a person checks only the screens it flags")
+            elif k.outside_system.strip():
+                upd.update(type="auto_stubbed", reason=f"Rule 2: {why}")
+                systems.setdefault(_system_key(k.outside_system), (k.outside_system.strip(), c))
+            elif k.needs_real_hardware:
+                upd.update(type="auto_stubbed", reason=f"Rule 3: {why}")
+            elif k.backend_or_logic_only:
+                upd.update(type="auto_lower", reason=f"Rule 4: {why}")
+            else:
+                upd.update(type="auto_e2e", reason=f"Rule 5: {why}")
+            if not upd["type"].startswith("manual_"):
+                upd["automation_path"] = ""
+            reviewed.append(c.model_copy(update=upd))
+        # Rule 4 keeps one representative end-to-end case per requirement
+        for r in {r for c in reviewed for r in c.requirement_ids}:
+            mine = [j for j, c in enumerate(reviewed) if r in c.requirement_ids]
+            lower = [j for j in mine if reviewed[j].type == "auto_lower"]
+            if lower and not any(reviewed[j].type in ("auto_e2e", "auto_stubbed") for j in mine):
+                j = min(lower, key=lambda j: reviewed[j].priority)
+                reviewed[j] = reviewed[j].model_copy(update={
+                    "type": "auto_e2e", "reason": "Rule 4: the one end-to-end case for this rule; unit or API tests cover "
+                    "the other combinations."})
+        out_cases.extend(reviewed)
+        for e in out.exploratory:
+            qs = [q for q in e.open_questions if q in open_qs]
+            if not qs or set(qs) <= asked:
+                continue
+            asked.update(qs)
+            rids = [r for r in e.requirement_ids if r in by_id] or batch[0].requirement_ids
+            explore.append(CaseItem(
+                title=e.title, requirement_ids=rids, priority="P2", type="manual_exploratory",
+                reason=f"Rule 6: the spec is still open on {qs[0].rstrip('?')[:150]}", platforms=batch[0].platforms,
+                preconditions="Logged-in QA user on a real device; time-box the session to 45 minutes",
+                steps=e.focus, expected="Findings are logged as new test cases or PRD gaps",
+                automation_path="Each finding becomes a scripted case once the product manager answers the open questions",
+                notes="Open questions: " + " | ".join(qs)))
+    companions = [CaseItem(
+        title=f"Once per release: {c.title} with the real {name}"[:200], requirement_ids=c.requirement_ids,
+        priority=c.priority, type="manual_assisted",
+        reason=f"Rule 2: one real check per release candidate of {name}, which the stubbed case can't see",
+        platforms=c.platforms, preconditions=c.preconditions, steps=c.steps, expected=c.expected, test_data=c.test_data,
+        automation_path="Stays manual by design: the stubbed case covers every build",
+        notes="Evidence: screen recording on a real device, plus the result in the outside system") for name, c in systems.values()]
+    ctx.log(f"Case types checked: {len(companions)} once-per-release manual check(s) for outside systems, "
+            f"{len(explore)} exploratory session(s) for open questions")
+    return out_cases + companions + explore

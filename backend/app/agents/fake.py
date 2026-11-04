@@ -18,6 +18,8 @@ def respond(prompt: str, user: str) -> str:
         return json.dumps({"requirement_groups": [], "gap_groups": [], "drop_gaps": []})
     if prompt == "s3_plan":
         return json.dumps(_plan(user))
+    if prompt == "s3_classify":
+        return json.dumps(_classify(user))
     if prompt == "s3_uploaded":
         return json.dumps(_uploaded(user))
     if prompt == "testcase_columns":
@@ -100,6 +102,20 @@ def _plan(user: str) -> dict:
 def _uploaded(user: str) -> dict:
     part = user.split("Uploaded test cases to place:")[-1]
     return {"cases": [_case(t, [], i, u) for i, (u, t) in enumerate(_uploaded_in(part))], "dropped_uploaded": []}
+
+
+def _classify(user: str) -> dict:
+    """Review pass: webhooks/delivery -> outside system, consent -> backend rule, one exploratory per open question."""
+    cases = []
+    for m in re.finditer(r"^Case (\d+): (.+?)(?=^Case \d+:|^Open questions|\Z)", user, re.M | re.S):
+        text = m.group(2).lower()
+        cases.append({"case": int(m.group(1)), "priority": "P0" if m.group(1) == "1" else "P2",
+                      "outside_system": "Meta webhooks" if "webhook" in text or "deliver" in text else "",
+                      "backend_or_logic_only": "consent" in text, "reason": f"Rule 5: placeholder reason {m.group(1)}"})
+    qs = re.findall(r"^- (.+\?)$", user.split("Open questions about these requirements:")[-1], re.M)
+    rid = (re.search(r"^  (REQ-[A-Z0-9]+-\d+):", user, re.M) or [None, ""])[1]
+    explore = [{"title": f"Explore: {qs[0][:60]}", "requirement_ids": [rid], "focus": ["Try it"], "open_questions": qs[:1]}] if qs else []
+    return {"cases": cases, "exploratory": explore}
 
 
 def flaky(title: str) -> bool:

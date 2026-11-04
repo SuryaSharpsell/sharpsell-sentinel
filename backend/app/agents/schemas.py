@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 class ColumnMapping(BaseModel):
@@ -90,6 +90,39 @@ class DroppedUploaded(BaseModel):
 class PlanOut(BaseModel):
     cases: list[CaseItem]
     dropped_uploaded: list[DroppedUploaded] = Field(default_factory=list)
+
+
+class CaseChecks(BaseModel):
+    """Review pass (s3_classify): yes/no facts about one drafted case. Code turns them into a rubric rule."""
+    case: int
+    needs_human_judgement: bool = False
+    outside_system: str = ""
+    needs_real_hardware: bool = False
+    backend_or_logic_only: bool = False
+    priority: Literal["P0", "P1", "P2", "P3"]
+    reason: str = Field(min_length=3)
+
+
+class ExploratoryItem(BaseModel):
+    title: str = Field(min_length=3, max_length=200)
+    requirement_ids: list[str] = Field(default_factory=list)
+    focus: list[str] = Field(min_length=1)
+    open_questions: list[str] = Field(default_factory=list)
+
+
+class ClassifyOut(BaseModel):
+    cases: list[CaseChecks]
+    exploratory: list[ExploratoryItem] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _bare(cls, v):
+        """Small models sometimes reply with one case object, or a bare list of them."""
+        if isinstance(v, list):
+            return {"cases": v}
+        if isinstance(v, dict) and "cases" not in v and "case" in v:
+            return {"cases": [v]}
+        return v
 
 
 # ---------------------------------------------------------------- step 5: element IDs

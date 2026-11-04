@@ -77,7 +77,7 @@ def test_prompt_includes_rubric_and_context(client, sample_pdf, sample_csv):
 
     text, version = load_prompt("s3_plan")
     assert "(time-boxed)" in text and "Cost check" in text and "{{" not in text
-    assert version == "s3_plan@1+rubric@1"
+    assert version == "s3_plan@2+rubric@1"
     job_id = start_job(client, sample_pdf, sample_csv)
     wait_for(client, job_id)
     u = seen["user"]
@@ -424,3 +424,43 @@ def test_api_errors_become_clear_step_errors(monkeypatch):
         monkeypatch.setattr(anthropic, "Anthropic", raising(exc))
         with pytest.raises(StepError, match=text):
             claude._call("claude-opus-5-5", "sys", [{"role": "user", "content": "hi"}], 100)
+
+
+def test_local_review_pass_applies_the_rubric(client, monkeypatch):
+    """(client sets up the fake AI.) Local models get a review pass: yes/no facts per case -> rubric type in code, rule 2 companions, rule 6 sessions."""
+    from types import SimpleNamespace
+
+    from app.agents.schemas import CaseItem
+    from app.db.models import PrdGap, Requirement
+    from app.engine.steps import s3_plan
+
+    def req(rid, ref):
+        return Requirement(job_id="j", req_id=rid, title=f"Title {rid}", text="Some text", acceptance_criteria_json="[]", source_ref=ref)
+
+    def case(title, rid, typ="auto_e2e"):
+        return CaseItem(title=title, requirement_ids=[rid], priority="P1", type=typ, reason="Rule 5: copied",
+                        steps=["Do it"], expected="It works", automation_path="x" if typ.startswith("manual") else "")
+
+    reqs = [req("REQ-A-01", "prd.pdf · p.1 § Send"), req("REQ-A-02", "prd.pdf · p.2 § Consent")]
+    cases = [case("Message is delivered on WhatsApp", "REQ-A-01"), case("Reply webhook updates the thread", "REQ-A-01"),
+             case("Consent level goes to 1", "REQ-A-02"), case("Consent level drops to -1 on block", "REQ-A-02"),
+             case("Session one", "REQ-A-02", "manual_exploratory")]
+    monkeypatch.setattr(s3_plan, "_open_gaps", lambda _id: [PrdGap(job_id="j", question="When does consent reset?", source_ref="prd.pdf · p.2 § Consent")])
+    import tempfile
+    from pathlib import Path
+    d = Path(tempfile.mkdtemp())
+    ctx = SimpleNamespace(job_id=None, step_key="s3_plan", job_dir=d, log=lambda *a, **k: None, progress=lambda *a: None,
+                          check_cancel=lambda: None, artifacts_dir=lambda sub=None: d / "artifacts" / (sub or ""))
+    out = s3_plan._review(ctx, cases, reqs)
+    by = {c.title: c for c in out}
+    assert by["Message is delivered on WhatsApp"].type == "auto_stubbed"
+    assert by["Message is delivered on WhatsApp"].reason == "Rule 2: placeholder reason 1"  # model's "Rule 5:" replaced
+    assert by["Message is delivered on WhatsApp"].priority == "P0" and by["Consent level drops to -1 on block"].priority == "P1"
+    companions = [c for c in out if c.title.startswith("Once per release")]
+    assert len(companions) == 1 and companions[0].type == "manual_assisted" and "Meta webhooks" in companions[0].title
+    assert by["Consent level goes to 1"].type == "auto_e2e" and by["Consent level goes to 1"].reason.startswith("Rule 4: the one end-to-end")
+    assert by["Consent level drops to -1 on block"].type == "auto_lower"
+    assert by["Session one"].type == "manual_exploratory" and by["Session one"].reason == "Rule 5: copied"  # left alone
+    explore = [c for c in out if c.title.startswith("Explore:")]
+    assert len(explore) == 1 and explore[0].type == "manual_exploratory" and explore[0].requirement_ids[0].startswith("REQ-A-")
+    assert "When does consent reset?" in explore[0].notes
