@@ -205,7 +205,9 @@ def test_a_looping_reply_is_cut_and_retried_once(client, sample_pdf, monkeypatch
     assert not local.looping('{"requirements": [' + ", ".join(f'{{"id": "REQ-{i}", "text": "Item {i} is shown"}}' for i in range(300)))
     # step 5: many cases with the same elements, pretty-printed, are not a loop
     els = [{"screen": "Overview: Digital Visiting Card", "element": "Share", "semantics_id": "commwiz_share_sheet",
-            "existing": True}, {"screen": "Confirm Recipient", "element": "Recipient Lookup Error",
-                                "semantics_id": "commwiz_share_recipient_lookup_error", "existing": True}]
-    ids = json.dumps({"cases": [{"tc_id": f"TC-CSFL-{i:03d}", "elements": els} for i in range(40)]}, indent=2)
-    assert not local.looping(ids)
+            "existing": True}, {"screen": "Confirm Recipient", "element": "Recipient Continue",
+                                "semantics_id": "commwiz_share_recipient_continue", "existing": True},
+           {"screen": "Send on Whatapp", "element": "Send Status Success", "semantics_id": "commwiz_share_send_success",
+            "existing": True}]
+    ids = json.dumps({"cases": [{"tc_id": f"TC-CSFL-{i:03d}", "elements": els} for i in range(10)]}, indent=2)
+    assert not any(local.looping(ids[:n]) for n in range(1000, len(ids), 50))  # checked while it streams
