@@ -9,6 +9,7 @@
 7. No accounts or OTPs in the flow: they come from env (LOGIN_EMAIL, LOGIN_OTP) via the login subflow.
 8. A flow that taps a send control carries the `sends-message` or `can-send` tag, so it stays out of default runs.
 Plus: YAML parses, and `maestro check-syntax` accepts it when the CLI is installed.
+And every runFlow file exists, no runFlow chain loops back, and the feature's own subflows pass their rules.
 Subflows (no test case) get rules 1, 3, 4 and 7 only.
 """
 from __future__ import annotations
@@ -102,7 +103,9 @@ def lint_text(text: str, *, file_name: str = "flow.yaml", tc_id: str | None = No
     app_id = str(head.get("appId", ""))
     if not head.get("url") and "${APP_ID" not in app_id.replace(" ", ""):
         issues.append(Issue(1, "error", "appId must be ${APP_ID} (or an expression on it), not a literal app ID",
-                            _line_of(text, "appId")))
+                            _line_of(text, "appId")) if head_txt.strip() else
+                      Issue(1, "error", "The config section is missing: start the file with appId: ${APP_ID} and then a "
+                            "`---` line (Maestro refuses a flow without it: Config Section Required)"))
 
     misplaced = [k for c in body if isinstance(c, dict) for k in c if k in ("name", "tags", "appId", "url", "env")]
     if misplaced:
@@ -186,8 +189,7 @@ def check_syntax(path: Path, maestro: str | None) -> Issue | None:
                  int(m.group(1)) if m else None)
 
 
-def missing_subflows(text: str, folder: Path) -> list[Issue]:
-    """runFlow files are relative to the flow's own folder; Maestro only finds a wrong path when it runs."""
+def _runflow_targets(text: str) -> list[str]:
     _, body_txt = _split(text)
     try:
         body = yaml.safe_load(body_txt) if body_txt.strip() else []
@@ -198,17 +200,58 @@ def missing_subflows(text: str, folder: Path) -> list[Issue]:
     out = []
     for name, arg in flat:
         target = arg if isinstance(arg, str) else arg.get("file") if isinstance(arg, dict) else None
-        if name == "runFlow" and target and "${" not in str(target) and not (folder / str(target)).is_file():
-            near = sorted((os.path.relpath(p, folder) for p in folder.parent.glob(f"**/{Path(str(target)).name}")),
-                          key=lambda r: (r.count(os.sep), r))  # the nearest first
-            out.append(Issue(0, "error", f"runFlow file {target} does not exist (paths are relative to this flow's folder)"
-                             + (f"; did you mean {near[0]}?" if near else ""), _line_of(text, str(target))))
+        if name == "runFlow" and target and "${" not in str(target):
+            out.append(str(target))
     return out
+
+
+def subflow_issues(path: Path, text: str | None = None) -> list[Issue]:
+    """runFlow files, followed down. Each must exist (paths are relative to the calling file's folder), none may
+    lead back to a file already on the way (Maestro only says "Parsing Failed" when it runs), and the subflows in
+    this feature's folder, which Test Pilot writes, must pass the subflow rules."""
+    text = path.read_text(errors="replace") if text is None else text
+    folder = path.parent
+    own = folder.parent if folder.name == "subflows" else folder
+    issues: list[Issue] = []
+    seen: set[Path] = set()
+
+    def rel(p: Path) -> str:
+        return os.path.relpath(p, folder)
+
+    def visit(p: Path, src: str, chain: list[Path]) -> None:
+        for target in _runflow_targets(src):
+            q = (p.parent / target).resolve()
+            if not q.is_file():
+                if p == path:
+                    near = sorted((os.path.relpath(x, folder) for x in folder.parent.glob(f"**/{Path(target).name}")),
+                                  key=lambda r: (r.count(os.sep), r))  # the nearest first
+                    issues.append(Issue(0, "error", f"runFlow file {target} does not exist (paths are relative to this "
+                                        "flow's folder)" + (f"; did you mean {near[0]}?" if near else ""), _line_of(text, target)))
+                else:
+                    issues.append(Issue(0, "error", f"Subflow {rel(p)} runs {target}, which does not exist (paths are "
+                                        "relative to the subflow's folder)"))
+                continue
+            if q in chain:
+                loop = " -> ".join(rel(x) for x in chain[chain.index(q):] + [q])
+                issues.append(Issue(0, "error", f"runFlow loop: {loop}. Maestro can't run a flow that ends up running "
+                                    "itself; make one of them do the steps instead of calling the other"))
+                continue
+            if q in seen:
+                continue
+            seen.add(q)
+            sub = q.read_text(errors="replace")
+            if own in q.parents:
+                for e in errors(lint_text(sub, file_name=q.name, subflow=True)):
+                    issues.append(Issue(e.rule, "error", f"Subflow {rel(q)}: {e.message}"))
+            visit(q, sub, chain + [q])
+
+    visit(path, text, [path.resolve()])
+    return issues
 
 
 def lint_file(path: Path, *, maestro: str | None = None, **kw) -> list[Issue]:
     text = path.read_text(errors="replace")
-    issues = lint_text(text, file_name=path.name, **kw) + missing_subflows(text, path.parent)
+    issues = lint_text(text, file_name=path.name, **kw) + subflow_issues(path, text)
     if not any(i.level == "error" and i.rule == 0 for i in issues):
         syntax = check_syntax(path, maestro)
         if syntax:

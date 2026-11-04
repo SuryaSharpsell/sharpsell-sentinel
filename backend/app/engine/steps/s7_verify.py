@@ -206,6 +206,11 @@ async def verify_platform(ctx: StepContext, root: Path, slug: str, f: Flow, c: d
     job = ctx.job
     in_code = _ids_in_code(job.id)
     required = {i for i in end_checks((root / f.path).read_text()) if i in in_code}  # what a fix must keep checking
+    # a broken subflow (another case's fix may have rewritten it) fails every run the same way: don't spend runs on it
+    errs = lint.errors(lint_case_file(root, f.path, c, job.feature_key))
+    if errs:
+        return {"status": "blocked", "cause": "lint", "reason": f"Fails lint before any run: {errs[0].message}",
+                "tries": 0, "run_id": None, "runs": []}
     while True:
         ctx.check_cancel()
         f = save_flow(f, state="running")

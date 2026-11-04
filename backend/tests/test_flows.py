@@ -83,6 +83,36 @@ def test_lint_finds_a_runflow_file_that_does_not_exist(tmp_path):
     assert len(errs) == 1 and errs[0].rule == 0 and "did you mean ../subflows/open_share_sheet.yaml" in errs[0].message
 
 
+def test_lint_follows_subflows_it_wrote(tmp_path):
+    """Two subflows calling each other, or one without a config section, fail every run that uses them."""
+    from app.maestro import lint
+
+    (tmp_path / "subflows").mkdir()
+    (tmp_path / "subflows" / "open_share_sheet.yaml").write_text("appId: ${APP_ID}\n---\n- tapOn: { id: a_b }\n")
+    own = tmp_path / "share" / "subflows"
+    own.mkdir(parents=True)
+    (own / "a.yaml").write_text("appId: ${APP_ID}\n---\n- runFlow: b.yaml\n")
+    (own / "b.yaml").write_text("appId: ${APP_ID}\n---\n- runFlow: a.yaml\n")
+    flow = tmp_path / "share" / "tc_sf_014.yaml"
+    kw = {"tc_id": "TC-SF-014", "feature_key": "SF", "requirement_ids": ["REQ-SF-03"]}
+    flow.write_text(GOOD.replace("- runFlow: ../subflows/open_share_sheet.yaml", "- runFlow: subflows/a.yaml"))
+    errs = lint.errors(lint.lint_file(flow, **kw))
+    assert len(errs) == 1 and "runFlow loop: subflows/a.yaml -> subflows/b.yaml -> subflows/a.yaml" in errs[0].message
+
+    (own / "b.yaml").write_text("---\n- tapOn: { id: a_b }\n")
+    errs = lint.errors(lint.lint_file(flow, **kw))
+    assert len(errs) == 1 and errs[0].rule == 1 and errs[0].message.startswith("Subflow subflows/b.yaml: The config section is missing")
+
+    (own / "b.yaml").write_text("appId: ${APP_ID}\n---\n- runFlow: ../subflows/open_share_sheet.yaml\n")
+    errs = lint.errors(lint.lint_file(flow, **kw))
+    assert len(errs) == 1 and "Subflow subflows/b.yaml runs ../subflows/open_share_sheet.yaml, which does not exist" in errs[0].message
+
+    # the suite's own subflows are followed but not held to Test Pilot's rules
+    (own / "b.yaml").write_text("appId: ${APP_ID}\n---\n- runFlow: ../../subflows/open_share_sheet.yaml\n")
+    (tmp_path / "subflows" / "open_share_sheet.yaml").write_text("appId: ${APP_ID}\n---\n- tapOn: Share\n")
+    assert lint.errors(lint.lint_file(flow, **kw)) == []
+
+
 def test_semantics_scan_and_patch():
     from app.config import get_settings
     from app.maestro import semantics
@@ -329,3 +359,34 @@ def test_old_database_gets_new_columns(tmp_path, monkeypatch):
     row = sqlite3.connect(data / "testpilot.db").execute("SELECT platform, headless, suite_dir FROM run").fetchone()
     assert row == ("ios", 0, None)
     db.reset_engine()
+
+
+def test_step_7_skips_runs_when_a_subflow_is_broken(client, sample_pdf):
+    """A subflow another case's fix broke fails every run the same way: blocked as lint, before any device run."""
+    from app.config import get_settings
+    from app.db import session
+    from app.db.models import Flow
+
+    job_id = make_job(client, sample_pdf)
+    wait_for(client, job_id)
+    client.post(f"/api/jobs/{job_id}/testcases/approve")
+    wait_for(client, job_id)
+    flow = client.get(f"/api/jobs/{job_id}/generated").json()["flows"][0]
+    with session() as s:  # not checked yet, so step 7 takes it
+        row = s.get(Flow, flow["id"])
+        row.state = "ready"
+        s.add(row)
+        s.commit()
+    suite = get_settings().job_dir(job_id) / "suite"
+    path = suite / flow["path"]
+    (path.parent / "subflows" / "broken.yaml").write_text("---\n- tapOn: { id: a_b }\n")
+    path.write_text(path.read_text().replace("---\n", "---\n- runFlow: subflows/broken.yaml\n", 1))
+    runs_before = len(client.get(f"/api/jobs/{job_id}/runs").json())
+
+    client.post(f"/api/jobs/{job_id}/steps/s7_verify/retry")
+    wait_for(client, job_id)
+    after = next(f for f in client.get(f"/api/jobs/{job_id}/generated").json()["flows"] if f["tc_id"] == flow["tc_id"])
+    assert after["state"] == "blocked" and after["blocked_reason"] == "lint"
+    assert "Fails lint before any run: Subflow subflows/broken.yaml: The config section is missing" in after["last_error"]
+    runs = client.get(f"/api/jobs/{job_id}/runs").json()  # newest first
+    assert not any(flow["path"] in r["flows"] for r in runs[: len(runs) - runs_before])
