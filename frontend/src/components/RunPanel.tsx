@@ -10,17 +10,28 @@ const PLATFORMS: { key: Platform; label: string }[] = [
 ];
 // Tags that mean a flow sends a real message or needs special data/links (config.yaml excludeTags)
 const RISKY = ["sends-message", "can-send"];
-const PRIORITIES = ["P0", "P1", "P2", "P3"];
+const PRIORITY_ORDER = ["P0", "P1", "P2", "P3"];
 const STATE_STYLE: Record<string, string> = { passed: "text-emerald-700", blocked: "text-red-700" };
+const CAUSE_LABEL: Record<string, string> = {
+  missing_id: "missing ID", app_bug: "app bug", test_data: "test data", environment: "environment", lint: "broke a flow rule",
+};
+const rank = (p: string) => (PRIORITY_ORDER.includes(p) ? PRIORITY_ORDER.indexOf(p) : 99);
+/** Step 7's verdict on a flow, in plain words. */
+function verdict(f: JobFlow): string {
+  if (f.state === "passed") return "checked: passed 3 runs in a row";
+  if (f.state === "blocked") return `checked: couldn't pass${f.blocked_reason ? ` (${CAUSE_LABEL[f.blocked_reason] ?? f.blocked_reason})` : ""}`;
+  if (f.state === "ready") return "written, not checked yet";
+  return f.state;
+}
 
 /** Choose platform, device and flows (this job's by priority, the default suite, or picked), then Run. */
-export function RunPanel({ jobId, flows, jobFlows }: { jobId: string; flows: Flow[]; jobFlows: JobFlow[] }) {
+export function RunPanel({ jobId, flows, jobFlows, jobRunning }: { jobId: string; flows: Flow[]; jobFlows: JobFlow[]; jobRunning: boolean }) {
   const qc = useQueryClient();
   const [platform, setPlatform] = useState<Platform>("ios");
   const [deviceId, setDeviceId] = useState("");
-  const [mode, setMode] = useState<"job" | "default" | "pick">(jobFlows.length ? "job" : "default");
+  const [mode, setMode] = useState<"job" | "pick">("job");
   const [picked, setPicked] = useState<string[]>([]);
-  const [prios, setPrios] = useState<string[]>(["P0"]);
+  const [prios, setPrios] = useState<string[]>(() => [jobFlows.find((f) => f.priority)?.priority ?? "P0"]);
   const [unticked, setUnticked] = useState<string[]>([]);
   const [install, setInstall] = useState(true);
   const [headless, setHeadless] = useState(false);
@@ -33,6 +44,7 @@ export function RunPanel({ jobId, flows, jobFlows }: { jobId: string; flows: Flo
     refetchInterval: (q) => (booting || q.state.data?.some((d) => d.state === "booting") ? 3000 : false), // only while one is starting
   });
   const { data: builds } = useQuery({ queryKey: ["builds", jobId], queryFn: () => api.builds(jobId) });
+  const { data: gen } = useQuery({ queryKey: ["generated", jobId], queryFn: () => api.generated(jobId) });
 
   const mine = devices.filter((d) => d.platform === platform);
   const booted = mine.filter((d) => d.state === "booted");
@@ -44,22 +56,37 @@ export function RunPanel({ jobId, flows, jobFlows }: { jobId: string; flows: Flo
   }, [platform, devices]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const forPlatform = useMemo(() => flows.filter((f) => (platform === "web" ? f.platform === "web" : f.platform === "mobile")), [flows, platform]);
-  const defaultCount = platform === "web" ? forPlatform.length : forPlatform.filter((f) => f.default).length;
   // this job's flows on this platform (web runs the web wrapper), narrowed by the priority chips
   const mineJob = useMemo(
     () => jobFlows.filter((f) => platform !== "web" || f.web_file).map((f) => ({ ...f, run: platform === "web" ? f.web_file! : f.file })),
     [jobFlows, platform],
   );
-  const jobPrios = PRIORITIES.filter((p) => mineJob.some((f) => f.priority === p));
+  // every priority the plan's automated cases have, and the ones in chosen priorities that have no flow yet
+  const candidates = gen?.candidates ?? [];
+  const withFlow = new Set(jobFlows.map((f) => f.tc_id));
+  const allPrios = [...new Set([...candidates.map((c) => c.priority), ...mineJob.map((f) => f.priority ?? "")])]
+    .filter(Boolean)
+    .sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
   const inPrio = mineJob.filter((f) => prios.includes(f.priority ?? ""));
   const jobChosen = inPrio.filter((f) => !unticked.includes(f.file));
-  const chosen =
-    mode === "default" ? [] : mode === "job" ? jobChosen.map((f) => f.run) : picked.filter((p) => forPlatform.some((f) => f.file === p));
+  const noFlow = candidates.filter((c) => prios.includes(c.priority) && !withFlow.has(c.tc_id));
+  const write = useMutation({
+    mutationFn: () => {
+      const keep = candidates.filter((c) => c.selected || withFlow.has(c.tc_id)).map((c) => c.tc_id);
+      return api.setSelection(jobId, [...new Set([...keep, ...noFlow.map((c) => c.tc_id)])], true);
+    },
+    onSuccess: () => {
+      setNote(`Writing ${noFlow.length} flow(s): steps 6-7 are running. Watch the Progress tab.`);
+      qc.invalidateQueries({ queryKey: ["generated", jobId] });
+      qc.invalidateQueries({ queryKey: ["job", jobId] });
+    },
+  });
+  const chosen = mode === "job" ? jobChosen.map((f) => f.run) : picked.filter((p) => forPlatform.some((f) => f.file === p));
   const risky =
     mode === "job"
       ? jobChosen.filter((f) => f.tags.some((t) => RISKY.includes(t))).map((f) => f.tc_id)
       : forPlatform.filter((f) => chosen.includes(f.file) && f.tags.some((t) => RISKY.includes(t))).map((f) => f.stem);
-  const pickPrios = PRIORITIES.filter((p) => forPlatform.some((f) => f.priority === p));
+  const pickPrios = PRIORITY_ORDER.filter((p) => forPlatform.some((f) => f.priority === p));
 
   const boot = useMutation({
     mutationFn: (id: string) => api.bootDevice(platform, id),
@@ -95,7 +122,7 @@ export function RunPanel({ jobId, flows, jobFlows }: { jobId: string; flows: Flo
   });
 
   const build = platform !== "web" ? builds?.[platform] : undefined;
-  const canRun = (platform === "web" || !!deviceId) && (mode === "default" || chosen.length > 0) && !run.isPending;
+  const canRun = (platform === "web" || !!deviceId) && chosen.length > 0 && !run.isPending;
 
   return (
     <div className="card space-y-4 p-4">
@@ -188,42 +215,40 @@ export function RunPanel({ jobId, flows, jobFlows }: { jobId: string; flows: Flo
       <div>
         <label className="label">Flows</label>
         <div className="space-y-1.5 text-sm">
-          {jobFlows.length > 0 && (
-            <label className="flex items-center gap-2">
-              <input type="radio" checked={mode === "job"} onChange={() => setMode("job")} />
-              This job's flows ({mineJob.length}, written by Test Pilot) by priority
-            </label>
-          )}
           <label className="flex items-center gap-2">
-            <input type="radio" checked={mode === "default"} onChange={() => setMode("default")} />
-            {platform === "web" ? `All web flows (${defaultCount})` : `Default suite (${defaultCount}, from config.yaml; never sends messages)`}
+            <input type="radio" checked={mode === "job"} onChange={() => setMode("job")} />
+            This job's test cases, by priority
           </label>
           <label className="flex items-center gap-2">
             <input type="radio" checked={mode === "pick"} onChange={() => setMode("pick")} />
-            Pick flows
+            Pick flows from the app repo's suite
           </label>
         </div>
         {mode === "job" && (
           <div className="mt-2 space-y-2">
             <div className="flex flex-wrap gap-1.5">
-              {jobPrios.map((p) => {
+              {allPrios.map((p) => {
                 const on = prios.includes(p);
+                const nFlows = mineJob.filter((f) => f.priority === p).length;
+                const nCases = candidates.filter((c) => c.priority === p).length;
                 return (
                   <button
                     key={p}
                     className={`rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${on ? "bg-indigo-600 text-white ring-indigo-600" : "bg-white text-slate-600 ring-slate-300"}`}
                     onClick={() => setPrios((x) => (on ? x.filter((y) => y !== p) : [...x, p]))}
                   >
-                    {p} · {mineJob.filter((f) => f.priority === p).length}
+                    {p} · {nFlows}
+                    {nCases > nFlows && <span className="opacity-70">/{nCases}</span>}
                   </button>
                 );
               })}
-              {jobPrios.length > 1 && (
-                <button className="text-xs text-indigo-600 hover:underline" onClick={() => setPrios(jobPrios)}>
+              {allPrios.length > 1 && (
+                <button className="text-xs text-indigo-600 hover:underline" onClick={() => setPrios(allPrios)}>
                   All
                 </button>
               )}
             </div>
+            <p className="text-[11px] text-slate-500">Flows written / automated cases in the plan.</p>
             {inPrio.length ? (
               <div className="max-h-64 space-y-0.5 overflow-y-auto rounded-lg border border-slate-200 p-1.5">
                 {inPrio.map((f) => (
@@ -240,7 +265,7 @@ export function RunPanel({ jobId, flows, jobFlows }: { jobId: string; flows: Flo
                         {f.title}
                       </span>
                       <span className="block text-[11px] text-slate-400">
-                        {f.priority} · <span className={STATE_STYLE[f.state] ?? ""}>step 7: {f.state}</span>
+                        {f.priority} · <span className={STATE_STYLE[f.state] ?? ""}>{verdict(f)}</span>
                         {f.results[platform] && ` · last run ${f.results[platform]!.status}`}
                       </span>
                     </span>
@@ -248,7 +273,32 @@ export function RunPanel({ jobId, flows, jobFlows }: { jobId: string; flows: Flo
                 ))}
               </div>
             ) : (
-              <p className="text-xs text-slate-500">No flows at {prios.join(", ") || "any priority"}{platform === "web" ? " for web" : ""}. Pick another priority.</p>
+              <p className="text-xs text-slate-500">No flows yet at {prios.join(", ") || "any priority"}{platform === "web" ? " for web" : ""}.</p>
+            )}
+            {noFlow.length > 0 && (
+              <div className="rounded-lg bg-slate-50 px-2.5 py-2 text-xs text-slate-600">
+                <p>
+                  {noFlow.length} {prios.join("/")} case{noFlow.length === 1 ? " has" : "s have"} no flow yet. Steps 6-7 write each one and
+                  run it at least 3 times (fixing failures), so this takes a while: about 5 minutes per flow on the local model.
+                </p>
+                <button
+                  className="btn-secondary mt-1.5 py-1 text-xs"
+                  disabled={write.isPending || jobRunning || !gen?.plan_approved}
+                  onClick={() => {
+                    if (window.confirm(`Write and check ${noFlow.length} new flow(s) for ${prios.join(", ")}?`)) write.mutate();
+                  }}
+                >
+                  {write.isPending ? <Spinner /> : `Write ${noFlow.length} flow${noFlow.length === 1 ? "" : "s"}`}
+                </button>
+                {jobRunning && <span className="ml-2 text-slate-400">The job is running; wait for it to finish.</span>}
+                {gen && !gen.plan_approved && <span className="ml-2 text-slate-400">Approve the test plan first.</span>}
+              </div>
+            )}
+            {inPrio.length > 0 && (
+              <p className="text-[11px] text-slate-500">
+                "Checked" is step 7, Run and fix: each flow must pass 3 runs in a row. "Couldn't pass" means it gave up after its
+                fixes; the cause says why. You can still run it here.
+              </p>
             )}
           </div>
         )}
@@ -301,9 +351,9 @@ export function RunPanel({ jobId, flows, jobFlows }: { jobId: string; flows: Flo
       </div>
 
       <button className="btn-primary w-full" disabled={!canRun} onClick={() => run.mutate()}>
-        {run.isPending && <Spinner />} Run {mode === "default" ? "suite" : `${chosen.length} flow${chosen.length === 1 ? "" : "s"}`}
+        {run.isPending && <Spinner />} Run {chosen.length} flow{chosen.length === 1 ? "" : "s"}
       </button>
-      <ErrorNote error={run.error || boot.error || studio.error || addBuild.error} />
+      <ErrorNote error={run.error || boot.error || studio.error || addBuild.error || write.error} />
       {note && <p className="text-xs text-slate-500">{note}</p>}
     </div>
   );

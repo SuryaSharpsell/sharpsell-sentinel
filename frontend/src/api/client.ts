@@ -284,6 +284,7 @@ export interface JobFlow {
   title: string;
   priority: string | null;
   state: GenState;
+  blocked_reason: string | null;
   file: string;
   web_file: string | null;
   tags: string[];

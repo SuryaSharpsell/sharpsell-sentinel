@@ -30,7 +30,7 @@ export default function JobFlows({ jobId, events, jobRunning }: { jobId: string;
   return (
     <div className="space-y-5">
       <div className="grid gap-5 lg:grid-cols-[minmax(320px,380px)_1fr]">
-        <RunPanel jobId={jobId} flows={flowData.flows} jobFlows={flowData.job_flows ?? []} />
+        <RunPanel jobId={jobId} flows={flowData.flows} jobFlows={flowData.job_flows ?? []} jobRunning={jobRunning} />
         {live ? <LiveRun run={live} events={events} /> : (
           <Empty title="No runs yet">Pick a platform and device, then Run. The Simulator, emulator or Chrome window on your Mac shows the run live; each step ticks off here.</Empty>
         )}

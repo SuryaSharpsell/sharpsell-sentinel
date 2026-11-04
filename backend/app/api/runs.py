@@ -98,7 +98,7 @@ def job_flows(job_id: str, plan: dict[str, tuple[str, str]], last: dict[str, dic
     with session() as s:
         rows = s.exec(select(Flow).where(Flow.job_id == job_id).order_by(Flow.id)).all()
     return [{"tc_id": f.tc_id, "title": plan.get(f.tc_id, ("", ""))[1], "priority": plan.get(f.tc_id, (None,))[0],
-             "state": f.state, "file": f.path,
+             "state": f.state, "blocked_reason": f.blocked_reason, "file": f.path,
              "web_file": f.web_path if f.web_path and (root / f.web_path).exists() else None,
              "tags": _tags(root / f.path), "results": last.get(Path(f.path).stem, {})}
             for f in rows if (root / f.path).exists()]
