@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, screenUrl, type Flow, type JobEvent, type Platform, type Run } from "../api/client";
+import { api, screenUrl, type Flow, type Generated, type JobEvent, type JobFlow, type Platform, type Run } from "../api/client";
 import { GeneratedFlows } from "../components/GeneratedFlows";
 import { RunPanel } from "../components/RunPanel";
 import { Empty, ErrorNote, Spinner, duration, timeAgo } from "../components/ui";
@@ -31,7 +31,7 @@ export default function JobFlows({ jobId, events, jobRunning }: { jobId: string;
     <div className="space-y-5">
       <div className="grid gap-5 lg:grid-cols-[minmax(320px,380px)_1fr]">
         <RunPanel jobId={jobId} flows={flowData.flows} jobFlows={flowData.job_flows ?? []} jobRunning={jobRunning} />
-        {live ? <LiveRun run={live} events={events} /> : (
+        {live ? <LiveRun jobId={jobId} run={live} events={events} jobFlows={flowData.job_flows ?? []} jobRunning={jobRunning} /> : (
           <Empty title="No runs yet">Pick a platform and device, then Run. The Simulator, emulator or Chrome window on your Mac shows the run live; each step ticks off here.</Empty>
         )}
       </div>
@@ -44,7 +44,7 @@ export default function JobFlows({ jobId, events, jobRunning }: { jobId: string;
 
 // ---------------------------------------------------------------- live run
 type StepRow = { text: string; status: string; depth: number; error: string };
-type FlowRow = { name: string; status: string; steps: StepRow[]; error?: string };
+type FlowRow = { name: string; status: string; steps: StepRow[]; error?: string; seconds?: number };
 
 function buildTree(run: Run, events: JobEvent[]): FlowRow[] {
   const flows: FlowRow[] = [];
@@ -75,6 +75,7 @@ function buildTree(run: Run, events: JobEvent[]): FlowRow[] {
       const f = get(String(d.flow));
       f.status = String(d.status);
       f.error = String(d.error ?? "");
+      if (typeof d.seconds === "number") f.seconds = d.seconds;
     }
   }
   // flows the log knows but stdout hasn't finished: done when the run is done
@@ -93,15 +94,18 @@ const ICON_STYLE: Record<string, string> = {
   skipped: "text-slate-400",
 };
 
-function LiveRun({ run, events }: { run: Run; events: JobEvent[] }) {
+function LiveRun({ jobId, run, events, jobFlows, jobRunning }: { jobId: string; run: Run; events: JobEvent[]; jobFlows: JobFlow[]; jobRunning: boolean }) {
   const tree = useMemo(() => buildTree(run, events), [run, events]);
   const [open, setOpen] = useState<string | null>(null);
   const cancel = useMutation({ mutationFn: () => api.cancelRun(run.id) });
   const active = run.status === "running" || run.status === "queued";
   const current = active ? tree[tree.length - 1]?.name : null;
-  const total = run.flows.length || null; // null: the default suite, count unknown until it ends
-  const finished = tree.filter((f) => f.status !== "running").length;
-  const runningFlow = active ? tree.find((f) => f.status === "running") : undefined;
+  const step7 = run.source === "s7_verify";
+  const { data: gen } = useQuery({ queryKey: ["generated", jobId], queryFn: () => api.generated(jobId), enabled: step7 });
+  const cases = useMemo(
+    () => (step7 ? (gen ? verifyCases(gen) : null) : runCases(run, tree, jobFlows)),
+    [step7, gen, run, tree, jobFlows],
+  );
   const [screenOn, setScreenOn] = useState(true);
   const mobile = run.platform !== "web";
 
@@ -117,7 +121,7 @@ function LiveRun({ run, events }: { run: Run; events: JobEvent[] }) {
             </span>
           </h3>
           <p className="text-xs text-slate-500">
-            {run.flows.length ? `${run.flows.length} flow(s)` : run.platform === "web" ? "all web flows" : "default suite"}
+            {step7 ? `Step 7 (Run and fix) · this run: ${run.flows.map((f) => tcOf(f) ?? f).join(", ")}` : run.flows.length ? `${run.flows.length} flow(s)` : run.platform === "web" ? "all web flows" : "default suite"}
             {run.app_id && ` · ${run.app_id}`}
             {run.started_at && ` · ${duration(run.started_at, run.ended_at)}`}
             {!active && ` · ${run.passed} passed, ${run.failed} failed`}
@@ -136,32 +140,15 @@ function LiveRun({ run, events }: { run: Run; events: JobEvent[] }) {
           )}
         </div>
       </div>
-      {active && run.status === "running" && (
-        <div className="border-b border-slate-100 px-4 py-2.5">
-          <div className="flex items-baseline justify-between gap-3 text-sm">
-            <p className="min-w-0 truncate">
-              {runningFlow ? (
-                <>
-                  <span className="text-slate-500">Running {total ? `${Math.min(finished + 1, total)} of ${total}` : `flow ${finished + 1}`}:</span>{" "}
-                  <span className="font-medium text-slate-900">{runningFlow.name}</span>
-                </>
-              ) : (
-                <span className="text-slate-500">Starting{total ? ` (${total} flow${total === 1 ? "" : "s"})` : ""}…</span>
-              )}
-            </p>
-            <span className="shrink-0 text-xs text-slate-500">
-              {tree.filter((f) => f.status === "passed").length} passed · {tree.filter((f) => f.status === "failed").length} failed
-            </span>
-          </div>
-          {total && (
-            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-slate-100">
-              <div className="h-full rounded-full bg-indigo-500 transition-all" style={{ width: `${(finished / total) * 100}%` }} />
-            </div>
-          )}
-        </div>
-      )}
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-      <div className="min-w-0 flex-1 overflow-y-auto px-4 py-3">
+      <div className="min-w-0 flex-1">
+      {cases && <CaseProgress cases={cases} active={step7 ? jobRunning : active} step7={step7} gen={gen} />}
+      <div className="overflow-y-auto px-4 py-3">
+        {(tree.length > 0 || active) && (
+          <p className="mb-1.5 text-xs font-medium uppercase tracking-wide text-slate-400">
+            Steps{step7 ? ` · run ${run.id}` : ""} (click a case to open its steps)
+          </p>
+        )}
         {run.status === "queued" && <p className="text-sm text-slate-500">Waiting for the device: another run is using it.</p>}
         {run.status === "error" && <pre className="whitespace-pre-wrap rounded-lg bg-red-50 p-3 text-xs text-red-800">{run.error}</pre>}
         {active && !tree.length && run.status === "running" && (
@@ -199,6 +186,7 @@ function LiveRun({ run, events }: { run: Run; events: JobEvent[] }) {
           })}
         </ul>
       </div>
+      </div>
       {mobile && (
         <div className="shrink-0 border-t border-slate-100 p-3 md:w-[280px] md:border-l md:border-t-0">
           <div className="mb-1.5 flex items-center justify-between text-xs text-slate-500">
@@ -211,6 +199,192 @@ function LiveRun({ run, events }: { run: Run; events: JobEvent[] }) {
         </div>
       )}
       </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------- cases in the run
+type CaseStatus = "pending" | "running" | "passed" | "failed";
+type CaseRow = { id: string; title: string; status: CaseStatus; note: string; reason: string; seconds?: number; rank: string };
+
+const CAUSE_LABEL: Record<string, string> = {
+  missing_id: "missing ID",
+  app_bug: "app bug",
+  test_data: "test data",
+  environment: "environment",
+  lint: "broke a flow rule",
+};
+const TC = /tc[_-]?([a-z0-9]+)[_-](\d+)/i;
+
+function tcOf(s: string): string | null {
+  const m = s.match(TC);
+  return m ? `TC-${m[1].toUpperCase()}-${m[2]}` : null;
+}
+const stemOf = (file: string) => (file.split("/").pop() ?? file).replace(/\.ya?ml$/, "");
+/** Maestro names files by absolute path; inside the suite the relative path says the same. */
+const shortPaths = (text: string) => text.replace(/\/\S*?\/suite\//g, "");
+const nameTitle = (name: string) => name.replace(/^TC-[A-Z0-9]+-\d+:?\s*/, "");
+
+/** A run's cases: the flows it was given, with what the log says about each so far. */
+function runCases(run: Run, tree: FlowRow[], jobFlows: JobFlow[]): CaseRow[] {
+  const titles = new Map(jobFlows.map((f) => [f.tc_id, f.title]));
+  const seen = new Set<FlowRow>();
+  const row = (id: string, title: string, t?: FlowRow): CaseRow => {
+    const status: CaseStatus = !t ? "pending" : t.status === "running" ? "running" : t.status === "passed" ? "passed" : "failed";
+    const failed = t?.steps.find((s) => s.status === "failed");
+    const last = t?.steps[t.steps.length - 1];
+    return {
+      id, title, status, seconds: t?.seconds, rank: t ? String(tree.indexOf(t)).padStart(5, "0") : "",
+      note: status === "running" ? `Step ${t!.steps.length || 1}: ${last?.text ?? "starting"}` : "",
+      reason: status === "failed" ? [failed && `At "${failed.text}"`, shortPaths(t?.error || failed?.error || "")].filter(Boolean).join(": ") || "Failed (no message in the log)" : "",
+    };
+  };
+  const rows = run.flows.map((file) => {
+    const tc = tcOf(file);
+    const t = tree.find((x) => !seen.has(x) && ((tc && tcOf(x.name) === tc) || x.name === stemOf(file)));
+    if (t) seen.add(t);
+    return row(tc ?? "", (tc && titles.get(tc)) || (t ? nameTitle(t.name) : stemOf(file)), t);
+  });
+  // a run without a list (default suite, all web flows): the cases the log has shown so far
+  for (const t of tree) if (!seen.has(t)) rows.push(row(tcOf(t.name) ?? "", nameTitle(t.name), t));
+  return rows;
+}
+
+/** Step 7's cases: every picked case with a flow, and how far Run and fix has got with each. */
+function verifyCases(gen: Generated): CaseRow[] {
+  const picked = new Set(gen.candidates.filter((c) => c.selected).map((c) => c.tc_id));
+  const { passes, tries } = gen.defaults;
+  return gen.flows
+    .filter((f) => picked.has(f.tc_id))
+    .map((f) => {
+      const busy = f.state === "running" || f.state === "fixing";
+      const status: CaseStatus = f.state === "passed" ? "passed" : f.state === "blocked" ? "failed" : busy ? "running" : "pending";
+      const fixes = f.attempts ? ` after ${f.attempts} fix${f.attempts === 1 ? "" : "es"}` : "";
+      const error = shortPaths(f.last_error ?? "").replace(/^(Android|iOS|Web): /, "");
+      return {
+        id: f.tc_id, title: f.title, status, rank: f.updated_at,
+        note:
+          f.state === "fixing" ? `A run failed: the AI is fixing the flow (fix ${f.attempts} of up to ${tries})`
+          : f.state === "running" ? `Running on the device${fixes}; needs ${passes} passes in a row`
+          : f.state === "drafting" ? "The flow is still being written"
+          : f.state === "passed" ? `Passed ${passes} runs in a row${fixes || " first time"}`
+          : "",
+        reason:
+          status === "failed" ? `${CAUSE_LABEL[f.blocked_reason ?? ""] ?? f.blocked_reason ?? "Couldn't pass"}${fixes}: ${error}`
+          : busy && error ? `Last failure: ${error}`
+          : "",
+      };
+    });
+}
+
+type CaseFilter = "all" | "done" | "passed" | "failed" | "pending";
+
+/** Totals, the case running now, the last one to finish (and why it failed), and every case with its status. */
+function CaseProgress({ cases, active, step7, gen }: { cases: CaseRow[]; active: boolean; step7: boolean; gen?: Generated }) {
+  const [filter, setFilter] = useState<CaseFilter>("all");
+  const n = (s: CaseStatus) => cases.filter((c) => c.status === s).length;
+  const passed = n("passed"), failed = n("failed"), pending = n("pending");
+  const done = passed + failed;
+  const now = cases.filter((c) => c.status === "running");
+  const last = cases.filter((c) => c.status === "passed" || c.status === "failed").sort((a, b) => b.rank.localeCompare(a.rank))[0];
+  const failLabel = step7 ? "Couldn't pass" : "Failed";
+  const tiles: [CaseFilter, string, number, string][] = [
+    ["all", "Cases", cases.length, "text-slate-900"],
+    ["done", step7 ? "Checked" : "Ran", done, "text-slate-900"],
+    ["passed", "Passed", passed, "text-emerald-700"],
+    ["failed", failLabel, failed, "text-red-700"],
+    ["pending", active ? "Pending" : "Not run", pending, "text-slate-500"],
+  ];
+  const shown = cases.filter((c) =>
+    filter === "all" ? true : filter === "done" ? c.status === "passed" || c.status === "failed" : c.status === filter);
+
+  return (
+    <div className="space-y-3 border-b border-slate-100 px-4 py-3">
+      {step7 && gen && (
+        <p className="text-xs text-slate-500">
+          Step 7 checks each case in turn: it must pass {gen.defaults.passes} runs in a row. After a failed run the AI fixes the flow
+          (up to {gen.defaults.tries} fixes) or gives up and says why.
+        </p>
+      )}
+      <div className="grid grid-cols-5 gap-2">
+        {tiles.map(([key, label, value, color]) => (
+          <button
+            key={key}
+            onClick={() => setFilter(key)}
+            className={`rounded-lg border px-2 py-1.5 text-left ${filter === key ? "border-indigo-300 bg-indigo-50" : "border-slate-200 hover:bg-slate-50"}`}
+          >
+            <span className="block text-[11px] text-slate-500">{label}</span>
+            <span className={`text-lg font-semibold tabular-nums ${color}`}>{value}</span>
+          </button>
+        ))}
+      </div>
+      {cases.length > 0 && (
+        <div className="flex h-1.5 overflow-hidden rounded-full bg-slate-100">
+          <div className="h-full bg-emerald-500 transition-all" style={{ width: `${(passed / cases.length) * 100}%` }} />
+          <div className="h-full bg-red-400 transition-all" style={{ width: `${(failed / cases.length) * 100}%` }} />
+        </div>
+      )}
+
+      {active && (
+        <div className="rounded-lg bg-indigo-50 px-3 py-2 text-sm">
+          <p className="text-[11px] font-medium uppercase tracking-wide text-indigo-500">Running now</p>
+          {now.length ? (
+            now.map((c) => (
+              <div key={c.id + c.title}>
+                <p className="flex items-center gap-2">
+                  <Spinner className="h-3.5 w-3.5 shrink-0 text-indigo-600" />
+                  {c.id && <span className="font-mono text-xs text-indigo-700">{c.id}</span>}
+                  <span className="truncate font-medium text-slate-900">{c.title}</span>
+                </p>
+                {c.note && <p className="ml-[22px] text-xs text-slate-600">{c.note}</p>}
+                {c.reason && <p className="ml-[22px] line-clamp-2 text-xs text-amber-700" title={c.reason}>{c.reason}</p>}
+              </div>
+            ))
+          ) : (
+            <p className="text-slate-500">{pending ? "Starting the next case…" : "Finishing up…"}</p>
+          )}
+        </div>
+      )}
+
+      {last && (
+        <div className={`rounded-lg px-3 py-2 text-sm ${last.status === "passed" ? "bg-emerald-50" : "bg-red-50"}`}>
+          <p className={`text-[11px] font-medium uppercase tracking-wide ${last.status === "passed" ? "text-emerald-600" : "text-red-600"}`}>
+            Last finished: {last.status === "passed" ? "passed" : failLabel.toLowerCase()}
+            {last.seconds != null && ` in ${Math.round(last.seconds)}s`}
+          </p>
+          <p className="truncate">
+            {last.id && <span className="mr-2 font-mono text-xs text-slate-600">{last.id}</span>}
+            <span className="font-medium text-slate-900">{last.title}</span>
+          </p>
+          {last.status === "failed" ? (
+            <p className="line-clamp-3 text-xs text-red-700" title={last.reason}>{last.reason}</p>
+          ) : (
+            last.note && <p className="text-xs text-emerald-700">{last.note}</p>
+          )}
+        </div>
+      )}
+
+      <ul className="max-h-64 divide-y divide-slate-100 overflow-y-auto rounded-lg border border-slate-200 text-sm">
+        {shown.map((c, i) => (
+          <li key={`${c.id}-${i}`} className="px-2.5 py-1.5">
+            <p className="flex items-center gap-2">
+              <span className={`w-4 shrink-0 text-center font-bold ${ICON_STYLE[c.status] ?? "text-slate-300"}`}>
+                {c.status === "running" ? <Spinner className="h-3.5 w-3.5 text-indigo-600" /> : c.status === "pending" ? "○" : ICON[c.status]}
+              </span>
+              {c.id && <span className="shrink-0 font-mono text-xs text-indigo-600">{c.id}</span>}
+              <span className="min-w-0 flex-1 truncate text-slate-800">{c.title}</span>
+              <span className="shrink-0 text-xs text-slate-400">
+                {c.status === "pending" ? (active ? "pending" : "not run") : c.status === "failed" ? failLabel.toLowerCase() : c.status}
+                {c.seconds != null && ` · ${Math.round(c.seconds)}s`}
+              </span>
+            </p>
+            {c.status === "failed" && c.reason && (
+              <p className="ml-6 line-clamp-2 text-xs text-red-700" title={c.reason}>{c.reason}</p>
+            )}
+          </li>
+        ))}
+        {!shown.length && <li className="px-2.5 py-2 text-xs text-slate-400">No cases here.</li>}
+      </ul>
     </div>
   );
 }
