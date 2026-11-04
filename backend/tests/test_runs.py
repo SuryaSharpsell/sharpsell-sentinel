@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from app.maestro.devices import install_build as REAL_INSTALL  # before conftest swaps in a fake
 from tests.conftest import wait_for
 
 FIGMA = "https://www.figma.com/design/KEY123/CommWiz"
@@ -155,18 +156,67 @@ def test_steps_8_and_9_run_suite_and_commit_catalog(client, sample_pdf):
     assert job["status"] == "done" and git("rev-parse", "testpilot/share-flow-v2") == head
 
 
-def test_step_8_needs_a_running_device(client, sample_pdf, monkeypatch, ios_app_zip):
+def test_step_7_starts_a_device_or_says_there_is_none(client, sample_pdf, monkeypatch, ios_app_zip):
+    from app.config import get_settings
     from app.maestro import devices
 
-    monkeypatch.setattr(devices, "list_devices", lambda: [{"id": "SIM-2", "name": "Off", "platform": "ios", "state": "off", "os": ""}])
+    sim = {"id": "SIM-2", "name": "iPhone Off", "platform": "ios", "state": "off", "os": ""}
+    monkeypatch.setattr(devices, "list_devices", lambda: [dict(sim)])
+    monkeypatch.setattr(devices, "boot", lambda platform, id: sim.update(state="booted") or "booting")
     job_id = make_job(client, sample_pdf, web_url="", ios_app=("Runner.app.zip", ios_app_zip.open("rb"), "application/zip"))
     wait_for(client, job_id)
     client.post(f"/api/jobs/{job_id}/testcases/approve")
     job = wait_for(client, job_id)
     s7 = next(s for s in job["steps"] if s["key"] == "s7_verify")
-    assert job["status"] == "failed" and "No device to run on" in s7["error"]
-    events = client.get(f"/api/jobs/{job_id}/events").json()
-    assert any("No iOS device is running, so iOS is skipped" in e["message"] for e in events)
+    events = [e["message"] for e in client.get(f"/api/jobs/{job_id}/events").json()]
+    assert "No iOS device is running: starting one (about a minute)" in events and "Started iPhone Off" in events
+    assert s7["status"] == "done", s7
+
+    # device_for on its own: nothing to start, and auto_boot off
+    import asyncio
+
+    from app.engine.steps.s7_verify import device_for
+
+    class Ctx:
+        settings = get_settings()
+
+        def __init__(self):
+            self.msgs = []
+
+        def warn(self, m):
+            self.msgs.append(m)
+
+        log = warn
+
+    monkeypatch.setattr(devices, "start_one", lambda p: None)
+    c = Ctx()
+    assert asyncio.run(device_for(c, "ios", [])) is None
+    assert "No iOS simulator or emulator on this Mac to start" in c.msgs[-1]
+    monkeypatch.setattr(get_settings(), "auto_boot", False)
+    c = Ctx()
+    assert asyncio.run(device_for(c, "ios", [])) is None
+    assert c.msgs == ["No iOS device is running, so iOS is skipped"]
+
+
+def test_install_again_when_the_app_is_gone(tmp_path, monkeypatch):
+    from app.maestro import devices
+
+    monkeypatch.setattr(devices, "_installs_file", lambda: tmp_path / "installs.json")
+    calls = []
+    present = {"v": True}
+
+    def run(cmd, timeout=30):
+        calls.append(cmd)
+        if "get_app_container" in cmd and not present["v"]:
+            raise devices.DeviceError("No such app")
+        return ""
+    monkeypatch.setattr(devices, "_run", run)
+    build = tmp_path / "Runner.app"
+    assert REAL_INSTALL("ios", "SIM-1", build, "abc", "com.x") is True
+    assert REAL_INSTALL("ios", "SIM-1", build, "abc", "com.x") is False  # same build, still on the device
+    present["v"] = False
+    assert REAL_INSTALL("ios", "SIM-1", build, "abc", "com.x") is True  # uninstalled since: install again
+    assert sum("install" in c for c in calls) == 2
 
 
 def test_summary_lines_and_maestro_log_errors(tmp_path):

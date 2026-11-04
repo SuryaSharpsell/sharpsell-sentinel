@@ -58,12 +58,31 @@ async def targets(ctx: StepContext) -> list[dict]:
             continue
         if not build_for(job.id, p):
             continue
-        dev = next((d for d in booted if d["platform"] == p), None)
+        dev = await device_for(ctx, p, booted)
         if dev:
             out.append(dev)
-        else:
-            ctx.warn(f"No {PLATFORM_LABEL[p]} device is running, so {PLATFORM_LABEL[p]} is skipped")
     return out
+
+
+async def device_for(ctx: StepContext, p: str, booted: list[dict]) -> dict | None:
+    """The booted device for platform p, starting one ([maestro] auto_boot) when none is running."""
+    dev = next((d for d in booted if d["platform"] == p), None)
+    if dev or not ctx.settings.auto_boot:
+        if not dev:
+            ctx.warn(f"No {PLATFORM_LABEL[p]} device is running, so {PLATFORM_LABEL[p]} is skipped")
+        return dev
+    ctx.log(f"No {PLATFORM_LABEL[p]} device is running: starting one (about a minute)")
+    try:
+        dev = await asyncio.to_thread(devices.start_one, p)
+    except devices.DeviceError as e:
+        ctx.warn(f"Couldn't start a {PLATFORM_LABEL[p]} device ({e}), so {PLATFORM_LABEL[p]} is skipped")
+        return None
+    if not dev:
+        ctx.warn(f"No {PLATFORM_LABEL[p]} simulator or emulator on this Mac to start, so {PLATFORM_LABEL[p]} is skipped. "
+                 "Create one in Xcode or Android Studio (Device Manager).")
+    else:
+        ctx.log(f"Started {dev['name']}")
+    return dev
 
 
 def _result(run_id: int) -> RunResult | None:

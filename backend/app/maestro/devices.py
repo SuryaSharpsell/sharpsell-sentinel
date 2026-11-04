@@ -1,13 +1,15 @@
 """Devices for runs: booted iOS simulators (xcrun simctl), Android devices and emulators (adb), and
 Maestro's Chrome for web. Shut-down simulators and AVDs are listed so the UI can offer Boot buttons.
 
-Builds are installed with `xcrun simctl install` / `adb install -r`, and only when the build changed:
-the sha256 of the last install per device and app is kept in data/installs.json.
+Builds are installed with `xcrun simctl install` / `adb install -r`, and only when the build changed or the
+app is gone from the device: the sha256 of the last install per device and app is kept in data/installs.json.
+Steps 7-8 start a device themselves when none is running (`start_one`).
 """
 from __future__ import annotations
 
 import json
 import subprocess
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -123,6 +125,47 @@ def boot(platform: str, device_id: str) -> str:
     raise DeviceError(f"Can't boot a {platform} device")
 
 
+def start_one(platform: str, timeout: int = 240) -> dict | None:
+    """A booted device for the platform: one already running, else the first shut-down simulator / AVD, booted and
+    waited for. None when the Mac has none to start."""
+    ds = [d for d in list_devices() if d["platform"] == platform]
+    if not any(d["state"] in ("booted", "booting") for d in ds):
+        off = [d for d in ds if d["state"] == "off"]
+        if not off:
+            return None
+        boot(platform, off[0]["id"])
+        name = off[0]["name"]
+    else:
+        name = next(d["name"] for d in ds if d["state"] in ("booted", "booting"))
+    deadline = time.monotonic() + timeout
+    while True:
+        dev = next((d for d in list_devices() if d["platform"] == platform and d["state"] == "booted"), None)
+        if dev:
+            return dev
+        if time.monotonic() > deadline:
+            raise DeviceError(f"{name} didn't finish starting in {timeout}s")
+        time.sleep(5)
+
+
+def app_installed(platform: str, device_id: str, app_id: str) -> bool | None:
+    """Is the app on the device? None when it can't be checked."""
+    if platform == "android":
+        adb = find_android_tool("adb")
+        if not adb:
+            return None
+        try:
+            return _run([adb, "-s", device_id, "shell", "pm", "path", app_id], timeout=15).strip().startswith("package:")
+        except DeviceError:
+            return False
+    if platform == "ios":
+        try:
+            _run(["xcrun", "simctl", "get_app_container", device_id, app_id], timeout=15)
+            return True
+        except DeviceError:
+            return False
+    return None
+
+
 def reset_maestro_driver(platform: str, device_id: str) -> None:
     """Stops Maestro's on-device driver (Android) so the next `maestro test` starts a fresh one.
     Maestro Studio uses the same driver, so an open Studio session on this device loses its connection."""
@@ -152,7 +195,8 @@ def install_build(platform: str, device_id: str, build: Path, sha256: str, app_i
     """Installs the build unless this device already has this exact build. Returns True if it installed."""
     key = f"{platform}:{device_id}:{app_id or build.name}"
     installs = _load_installs()
-    if installs.get(key) == sha256:
+    # the record alone isn't enough: an emulator wiped or the app uninstalled since still has an entry
+    if installs.get(key) == sha256 and (not app_id or app_installed(platform, device_id, app_id) is not False):
         return False
     if platform == "ios":
         _run(["xcrun", "simctl", "install", device_id, str(build)], timeout=300)

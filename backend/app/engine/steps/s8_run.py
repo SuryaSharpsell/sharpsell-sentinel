@@ -12,6 +12,7 @@ from app.db.models import Input, Run
 from app.engine.context import StepContext, StepError, StepResult
 from app.maestro import devices
 from app.db.models import Flow
+from app.engine.steps.s7_verify import device_for
 from app.maestro.runner import PLATFORM_LABEL, app_id_for, build_for, maestro_bin, runs
 from app.maestro.workspace import selected_tc_ids, suite_root
 from sqlmodel import select
@@ -38,11 +39,9 @@ async def run(ctx: StepContext) -> StepResult:
     booted = [d for d in await asyncio.to_thread(devices.list_devices) if d["state"] == "booted"]
     targets = []
     for p in platforms:
-        dev = next((d for d in booted if d["platform"] == p), None)
+        dev = await device_for(ctx, p, booted)
         if dev:
             targets.append(dev)
-        else:
-            ctx.warn(f"No {PLATFORM_LABEL[p]} device is running, so {PLATFORM_LABEL[p]} is skipped")
     web_passed = any("web" in json.loads(f.platform_results_json or "{}") for f in passed_flows(ctx))
     if web_passed and ctx.inputs("web_url") and not any(t["platform"] == "web" for t in targets):
         targets.append({"id": "chromium", "name": "Chrome (Maestro)", "platform": "web"})
