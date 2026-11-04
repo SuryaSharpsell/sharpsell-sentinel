@@ -4,6 +4,7 @@ app lacks and gets a FAKE_FAIL marker: it fails its first run and the fake fixer
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import subprocess
 from pathlib import Path
@@ -217,6 +218,67 @@ def test_step_7_blocks_missing_ids_and_labels_flows_that_keep_failing(client, sa
     # An error naming an ID step 5 found missing blocks at once, without a fix
     assert s7_verify._missing_id_in("Element not found: Id matching regex: sf_offline_banner", job_id) == "sf_offline_banner"
     assert s7_verify._missing_id_in("Element not found: Id matching regex: share_button", job_id) is None
+
+
+def test_step_7_puts_back_a_fix_that_drops_the_end_state_check(client, sample_pdf, monkeypatch):
+    from app.agents import claude, fake
+    from app.config import get_settings
+    from app.engine.steps import s7_verify
+
+    monkeypatch.setattr(get_settings(), "flows_tries", 2)
+    monkeypatch.setattr(s7_verify, "_ids_in_code", lambda job_id: _AllIds())
+    gutted = []
+
+    def gutting(prompt, user, call_tool):  # "fixes" the flow by checking something else at the end, so it passes
+        if prompt == "s7_fix_flow":
+            rel = re.search(r"^Flow file: (\S+)", user, re.M).group(1)
+            text = call_tool("read_file", {"path": rel}).replace("# FAKE_FAIL\n", "")
+            for sid in s7_verify.end_checks(text):
+                text = text.replace(f"id: {sid}\n", "id: some_other_field\n")
+            gutted.append(rel)
+            call_tool("write_file", {"path": rel, "content": text})
+            return "Checked another field"
+        return fake.agent(prompt, user, call_tool)
+
+    claude.set_fake_agent(gutting)
+    job_id = make_job(client, sample_pdf)
+    wait_for(client, job_id)
+    add_template_case(client, job_id)
+    client.post(f"/api/jobs/{job_id}/testcases/approve")
+    client.put(f"/api/jobs/{job_id}/generated/selection",
+               json={"tc_ids": [c["tc_id"] for c in client.get(f"/api/jobs/{job_id}/generated").json()["candidates"]]})
+    client.post(f"/api/jobs/{job_id}/steps/s6_write_flows/retry")
+    job = wait_for(client, job_id)
+    bad = next(f for f in client.get(f"/api/jobs/{job_id}/generated").json()["flows"] if fake.flaky(f["title"]))
+    assert len(gutted) == 2 and bad["state"] == "blocked"  # never passed on the gutted flow
+    text = (get_settings().job_dir(job_id) / "suite" / bad["path"]).read_text()
+    assert "# FAKE_FAIL" in text and "some_other_field" not in text  # put back
+    events = [e["message"] for e in client.get(f"/api/jobs/{job_id}/events").json()]
+    assert any("the fix stopped checking" in m and "so it was put back" in m for m in events)
+
+
+class _AllIds(dict):
+    """Every ID is in the app code."""
+
+    def __missing__(self, key):
+        return "lib/ids.dart:1"
+
+    def __contains__(self, key):
+        return True
+
+
+def test_a_missing_id_block_naming_an_id_the_app_has_is_test_data(monkeypatch):
+    from app.engine.steps import s7_verify
+
+    monkeypatch.setattr(s7_verify, "_ids_in_code", lambda job_id: {"share_opted_out_banner": "lib/ids.dart:12"})
+    said = {"status": "blocked", "cause": "missing_id", "reason": "share_opted_out_banner does not exist in the app"}
+    out = s7_verify.checked_block(said, "j")
+    assert out["cause"] == "test_data" and "share_opted_out_banner is in the app code (lib/ids.dart:12)" in out["reason"]
+    assert s7_verify.checked_block({**said, "reason": "share_new_thing has no ID"}, "j")["cause"] == "missing_id"
+    assert s7_verify.checked_block({**said, "cause": "app_bug"}, "j")["cause"] == "app_bug"
+    flow = "appId: x\n---\n- tapOn:\n    id: a_b\n- extendedWaitUntil:\n    visible:\n      id: c_d\n    timeout: 1\n" \
+           "- assertNotVisible:\n    id: e_f\n- takeScreenshot: end\n"
+    assert s7_verify.end_checks(flow) == {"c_d", "e_f"}
 
 
 def test_code_path_setting_and_selection_validation(client, sample_pdf):

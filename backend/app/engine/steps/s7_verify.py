@@ -6,6 +6,9 @@ hierarchy and the screenshot, and either fixes the flow (lint must pass) or give
 [flows] tries failed runs (default 5) the platform is blocked, labelled by the fast model (s7_label):
 missing_id, app_bug, test_data or environment. A selector whose ID step 5 marked missing blocks at once
 (missing_id) without paying for a fix.
+Two checks on the AI: a fix that stops checking the flow's end state (the IDs it asserts after its last action,
+when the app code has them) is put back and counts as a try, so a test can't be gutted into a pass; and a
+missing_id block naming an ID the app code has is relabelled test_data (the ID exists, it wasn't on screen).
 Step 7 is done when every flow is passed or blocked; blocked flows don't fail it. It records the pilot
 numbers (first-run pass rate, fixes) in artifacts/pilot_metrics.json.
 """
@@ -16,6 +19,7 @@ import json
 import re
 from pathlib import Path
 
+import yaml
 from sqlmodel import select
 
 from app.agents.claude import Tool, ask_json, run_agent
@@ -108,6 +112,49 @@ def _missing_id_in(error: str, job_id: str) -> str | None:
     return None
 
 
+CHECKS = ("assertVisible", "assertNotVisible", "extendedWaitUntil")
+
+
+def _ids_in_code(job_id: str) -> dict[str, str]:
+    """Semantics IDs step 5 found in the app code -> where."""
+    with session() as s:
+        return {r.semantics_id: r.code_path or "the app code" for r in s.exec(select(IdContract).where(
+            IdContract.job_id == job_id, IdContract.exists_in_code == True)).all()}  # noqa: E712
+
+
+def end_checks(text: str) -> set[str]:
+    """IDs the flow checks after its last action: the end state its case expects."""
+    try:
+        body = yaml.safe_load(lint._split(text)[1]) or []
+    except yaml.YAMLError:
+        return set()
+    ids: set[str] = set()
+    for c in reversed(body if isinstance(body, list) else []):
+        name, arg = next(iter(c.items())) if isinstance(c, dict) and c else (c, None)
+        if name == "takeScreenshot":
+            continue
+        if name not in CHECKS:
+            break
+        sel = arg.get("visible", arg.get("notVisible")) if name == "extendedWaitUntil" and isinstance(arg, dict) else arg
+        if isinstance(sel, dict) and sel.get("id"):
+            ids.add(str(sel["id"]))
+    return ids
+
+
+def checked_block(result: dict, job_id: str, error: str = "") -> dict:
+    """The AI says missing_id, but step 5 found that ID in the app code: it wasn't on screen, so it's the data
+    (or the app's state), not a missing ID."""
+    if result.get("cause") != "missing_id":
+        return result
+    in_code = _ids_in_code(job_id)
+    sid = next((i for i in re.findall(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+", f"{result.get('reason', '')} {error}") if i in in_code), None)
+    if not sid:
+        return result
+    return {**result, "cause": "test_data",
+            "reason": f"Not a missing ID: {sid} is in the app code ({in_code[sid]}) but wasn't on screen. Check that the "
+                      f"QA account has the data this case needs, or the app's state. (The AI said: {result.get('reason', '')})"[:600]}
+
+
 def _label(ctx: StepContext, c: dict, history: list[str], hierarchy: str) -> FailureLabel:
     user = (f"Test case:\n{case_block(c)}\n\nTries (newest last):\n" + "\n".join(history[-6:])
             + (f"\n\nOn screen at the last failure:\n{hierarchy[:4000]}" if hierarchy else ""))
@@ -157,6 +204,8 @@ async def verify_platform(ctx: StepContext, root: Path, slug: str, f: Flow, c: d
     want, max_tries = ctx.settings.flows_passes, ctx.settings.flows_tries
     passes, tries, history, run_ids = 0, 0, [], []
     job = ctx.job
+    in_code = _ids_in_code(job.id)
+    required = {i for i in end_checks((root / f.path).read_text()) if i in in_code}  # what a fix must keep checking
     while True:
         ctx.check_cancel()
         f = save_flow(f, state="running")
@@ -190,16 +239,28 @@ async def verify_platform(ctx: StepContext, root: Path, slug: str, f: Flow, c: d
         tries += 1
         if tries > max_tries:
             label = await asyncio.to_thread(_label, ctx, c, history, _hierarchy(res))
-            return {"status": "blocked", "cause": label.cause, "reason": label.reason, "tries": tries - 1, "run_id": run.id, "runs": run_ids}
+            return checked_block({"status": "blocked", "cause": label.cause, "reason": label.reason, "tries": tries - 1,
+                                  "run_id": run.id, "runs": run_ids}, job.id, err)
         f = save_flow(f, state="fixing", last_error=err[:2000], attempts=f.attempts + 1)
         ctx.log(f"{f.tc_id}: fixing the flow (try {tries} of {max_tries}) for {PLATFORM_LABEL[p]}")
+        before = (root / f.path).read_text()
         gave = await asyncio.to_thread(_fix, ctx, root, slug, f, c, p, res, run, history)
         if gave:
-            return {"status": "blocked", "cause": gave[0], "reason": gave[1], "tries": tries, "run_id": run.id, "runs": run_ids}
+            return checked_block({"status": "blocked", "cause": gave[0], "reason": gave[1], "tries": tries,
+                                  "run_id": run.id, "runs": run_ids}, job.id, err)
         errs = lint.errors(lint_case_file(root, f.path, c, job.feature_key))
         if errs:
             return {"status": "blocked", "cause": "lint", "reason": f"The fix broke a flow convention: {errs[0].message}",
                     "tries": tries, "run_id": run.id, "runs": run_ids}
+        dropped = required - end_checks((root / f.path).read_text())
+        if required and dropped == required:
+            (root / f.path).write_text(before)
+            ids = ", ".join(sorted(required))
+            history.append(f"  fix {tries}: rejected and put back: it stopped checking {ids}, the case's expected end "
+                           "state. Keep that check; if the app can't reach that state with this account, give_up "
+                           "with test_data")
+            ctx.warn(f"{f.tc_id}: the fix stopped checking {ids} (the case's end state), so it was put back")
+            continue
         history.append(f"  fix {tries}: flow rewritten")
 
 
