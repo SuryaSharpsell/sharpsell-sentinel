@@ -45,7 +45,9 @@ class Looping(Exception):
     """The model repeats the same text over and over (Qwen does this at low temperature) and would run to max_tokens."""
 
 
-LOOP_WINDOW = 400  # the last this-many characters, seen this many times before, is a loop
+# The last this-many characters, seen this many times before, is a loop. Wide enough to span a few list items:
+# step 5's cases repeat the same element blocks on purpose and differ only in their IDs.
+LOOP_WINDOW = 1500
 LOOP_REPEATS = 3
 # Qwen's advice against endless repetition; used for the second try after a loop
 ANTI_LOOP = {"temperature": 0.7, "top_p": 0.8, "presence_penalty": 1.5}

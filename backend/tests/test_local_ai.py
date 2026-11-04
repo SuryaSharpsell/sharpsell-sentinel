@@ -203,3 +203,9 @@ def test_a_looping_reply_is_cut_and_retried_once(client, sample_pdf, monkeypatch
     with pytest.raises(StepError, match="repeating itself"):
         local.chat("qwen3:30b", "sys", [{"role": "user", "content": "hi"}], 100)
     assert not local.looping('{"requirements": [' + ", ".join(f'{{"id": "REQ-{i}", "text": "Item {i} is shown"}}' for i in range(300)))
+    # step 5: many cases with the same elements, pretty-printed, are not a loop
+    els = [{"screen": "Overview: Digital Visiting Card", "element": "Share", "semantics_id": "commwiz_share_sheet",
+            "existing": True}, {"screen": "Confirm Recipient", "element": "Recipient Lookup Error",
+                                "semantics_id": "commwiz_share_recipient_lookup_error", "existing": True}]
+    ids = json.dumps({"cases": [{"tc_id": f"TC-CSFL-{i:03d}", "elements": els} for i in range(40)]}, indent=2)
+    assert not local.looping(ids)
