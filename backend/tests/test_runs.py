@@ -155,6 +155,24 @@ def test_steps_8_and_9_run_suite_and_commit_catalog(client, sample_pdf):
     job = wait_for(client, job_id)
     assert job["status"] == "done" and git("rev-parse", "testpilot/share-flow-v2") == head
 
+    # The Report tab: step 9's summary with the branch; a manual run on another platform before step 8 is left out
+    from datetime import datetime, timezone
+
+    from app.db import session
+    from app.db.models import Run
+    from app.engine.steps.s9_report import latest_runs
+
+    with session() as s:
+        s.add(Run(job_id=job_id, platform="ios", device_id="SIM-1", device_name="iPhone Test", status="failed",
+                  source="manual", created_at=datetime(2020, 1, 1, tzinfo=timezone.utc)))
+        s.commit()
+    assert [r.platform for r in latest_runs(job_id)] == ["web"]
+    report = client.get(f"/api/jobs/{job_id}/report").json()
+    assert report["branch"] == {"name": "testpilot/share-flow-v2", "commit": head[:len(report["branch"]["commit"])], "flows": ["TC-SF-001"]}
+    assert report["generated_at"]
+    assert [r["platform"] for r in report["runs"]] == ["web"] and set(report["evidence"]) >= {str(report["runs"][0]["run_id"])}
+    assert client.get("/api/jobs/nope/report").status_code == 404
+
 
 def test_step_7_starts_a_device_or_says_there_is_none(client, sample_pdf, monkeypatch, ios_app_zip):
     from app.config import get_settings

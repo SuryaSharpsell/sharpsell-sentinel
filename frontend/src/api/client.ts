@@ -313,6 +313,31 @@ export interface Run {
   results?: RunResult[];
 }
 
+export interface ReportFlow {
+  tc_id: string;
+  title?: string;
+  state: GenState;
+  path: string;
+  blocked_reason: string | null;
+  fixes: number;
+  last_error: string | null;
+  platforms?: Partial<Record<Platform, { status: string; cause?: string | null; reason?: string | null; run_id?: number | null }>>;
+}
+
+export interface Report {
+  job: string;
+  plan_version: number;
+  cases: number;
+  by_type: Record<string, number>;
+  coverage: { requirements: number; covered: number; uncovered: string[] };
+  runs: { run_id: number; platform: Platform; device: string; passed: number; failed: number }[];
+  flows: ReportFlow[];
+  manual: { id: string; title: string; type: string; reason: string; automation_path: string | null }[];
+  branch?: { name: string; commit: string | null; flows: string[] };
+  generated_at?: string;
+  evidence: Record<string, boolean>; // run id -> has evidence.html
+}
+
 export interface UploadResult {
   version: PlanVersion;
   warnings: string[];
@@ -355,6 +380,7 @@ export const api = {
   updateGap: (gapId: number, body: Partial<Pick<Gap, "answer" | "status">>) =>
     request<Gap>(`/api/gaps/${gapId}`, json("PATCH", body)),
   screens: (id: string) => request<Screen[]>(`/api/jobs/${id}/screens`),
+  report: (id: string) => request<Report>(`/api/jobs/${id}/report`),
 
   versions: (id: string) => request<PlanVersion[]>(`/api/jobs/${id}/testcases/versions`),
   plan: (id: string, version = "latest") => request<Plan>(`/api/jobs/${id}/testcases?version=${version}`),

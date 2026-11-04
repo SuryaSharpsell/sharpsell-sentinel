@@ -37,7 +37,8 @@ def commit_to_branch(repo: Path, branch: str, base: str, worktree: Path, files: 
         p.write_text(text)
     _git(worktree, "add", "--", *files.keys())
     if _git(worktree, "diff", "--cached", "--quiet", check=False).returncode == 0:
-        return {"branch": branch, "worktree": str(worktree), "commit": None, "created": created}
+        head = _git(worktree, "rev-parse", "--short", "HEAD").stdout.strip()
+        return {"branch": branch, "worktree": str(worktree), "commit": None, "head": head, "created": created}
     _git(worktree, "commit", "-m", message)
     sha = _git(worktree, "rev-parse", "--short", "HEAD").stdout.strip()
-    return {"branch": branch, "worktree": str(worktree), "commit": sha, "created": created}
+    return {"branch": branch, "worktree": str(worktree), "commit": sha, "head": sha, "created": created}

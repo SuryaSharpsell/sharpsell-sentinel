@@ -8,10 +8,11 @@ import { AiPicker } from "../components/AiPicker";
 import { GapsPanel } from "../components/GapsPanel";
 import { StepTracker } from "../components/StepTracker";
 import JobFlows from "./JobFlows";
+import JobReport from "./JobReport";
 import JobTestCases from "./JobTestCases";
 import { APP_LABELS, Empty, ErrorNote, Spinner, StatusBadge } from "../components/ui";
 
-type Tab = "progress" | "requirements" | "cases" | "flows";
+type Tab = "progress" | "requirements" | "cases" | "flows" | "report";
 
 export default function JobPage() {
   const { id = "" } = useParams();
@@ -46,6 +47,7 @@ export default function JobPage() {
     { key: "requirements", label: "Requirements", badge: job.counts?.requirements || undefined },
     { key: "cases", label: "Test cases", badge: job.plan?.cases || undefined },
     { key: "flows", label: "Flows and runs" },
+    { key: "report", label: "Report" },
   ];
 
   return (
@@ -126,6 +128,7 @@ export default function JobPage() {
         {tab === "requirements" && <Requirements jobId={id} />}
         {tab === "cases" && <JobTestCases job={job} />}
         {tab === "flows" && <JobFlows jobId={id} events={events} jobRunning={job.running} />}
+        {tab === "report" && <JobReport job={job} />}
       </div>
     </div>
   );

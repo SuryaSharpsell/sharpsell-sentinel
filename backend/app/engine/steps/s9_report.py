@@ -15,7 +15,7 @@ from sqlmodel import select
 
 from app import versions
 from app.db import session
-from app.db.models import Flow, Run
+from app.db.models import Flow, JobStep, Run
 from app.engine.context import StepContext, StepError, StepResult
 from app.gitops import GitError, commit_to_branch
 from app.maestro.runner import PLATFORM_LABEL
@@ -27,9 +27,15 @@ async def run(ctx: StepContext) -> StepResult:
 
 
 def latest_runs(job_id: str) -> list[Run]:
-    """Newest finished run per platform, preferring step 8's runs."""
+    """Newest finished run per platform from the latest step 8. Older runs (a manual run on a platform step 8
+    skipped, an earlier step 8) are left out; without any step 8 run, the newest run of any kind per platform."""
     with session() as s:
         rows = s.exec(select(Run).where(Run.job_id == job_id, Run.status.in_(["passed", "failed"])).order_by(Run.id.desc())).all()
+        s8 = s.exec(select(JobStep).where(JobStep.job_id == job_id, JobStep.step_key == "s8_run")).first()
+    since = s8.started_at if s8 else None
+    naive = lambda t: t.replace(tzinfo=None)  # noqa: E731  (SQLite gives some back without a timezone)
+    current = [r for r in rows if r.source == "s8_run" and since and naive(r.created_at) >= naive(since)]
+    rows = current or rows
     best: dict[str, Run] = {}
     for r in sorted(rows, key=lambda r: (r.source != "s8_run", -r.id)):
         best.setdefault(r.platform, r)
@@ -96,8 +102,11 @@ def _run(ctx: StepContext) -> StepResult:
         "coverage": {"requirements": cov["requirements"], "covered": cov["covered"], "uncovered": cov["uncovered"]},
         "runs": [{"run_id": r.id, "platform": r.platform, "device": r.device_name, "passed": r.passed, "failed": r.failed,
                   "evidence": f"{r.report_dir}/evidence.html" if r.report_dir else None} for r in runs],
-        "flows": [{"tc_id": f.tc_id, "state": f.state, "path": f.path, "blocked_reason": f.blocked_reason,
-                   "fixes": f.attempts, "last_error": f.last_error} for f in flows],
+        "flows": [{"tc_id": f.tc_id, "title": next((c["title"] for c in cases if c["tc_id"] == f.tc_id), ""),
+                   "state": f.state, "path": f.path, "blocked_reason": f.blocked_reason, "fixes": f.attempts,
+                   "last_error": f.last_error,
+                   "platforms": {p: {k: r.get(k) for k in ("status", "cause", "reason", "run_id")}
+                                 for p, r in json.loads(f.platform_results_json or "{}").items()}} for f in flows],
         "manual": [{"id": c["tc_id"], "title": c["title"], "type": c["type"], "reason": c["reason"],
                     "automation_path": c["automation_path"]} for c in manual],
     }
@@ -123,9 +132,9 @@ def _run(ctx: StepContext) -> StepResult:
               f"Evidence: {r.report_dir}/evidence.html" for r in runs]
     lines += ["", f"## Manual cases ({len(manual)})", ""]
     lines += [f"- {c['tc_id']} {c['title']} ({c['type']}). Why: {c['reason']} Path to automation: {c['automation_path'] or '-'}" for c in manual]
-    (art / "summary.json").write_text(json.dumps(summary, indent=2))
     (art / "summary.md").write_text("\n".join(lines) + "\n")
-    ctx.log("Summary written", data={"artifact": "summary.md"})
+    summary["generated_at"] = datetime.now(timezone.utc).isoformat()
+    (art / "summary.json").write_text(json.dumps(summary, indent=2))  # again below with the commit
 
     branch = f"testpilot/{slug}"
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d")
@@ -142,6 +151,9 @@ def _run(ctx: StepContext) -> StepResult:
         )
     except GitError as e:
         raise StepError(f"Could not commit to {branch} in the app repo: {e}") from e
+    summary["branch"] = {"name": branch, "commit": out.get("head") or out["commit"], "flows": sorted(flow_paths)}
+    (art / "summary.json").write_text(json.dumps(summary, indent=2))
+    ctx.log("Summary written (Report tab)", data={"artifact": "summary.md"})
     if out["commit"]:
         ctx.log(f"Committed tests/catalog/{slug}.yaml" + (f" and {len(flow_paths)} flow(s) in {suite_dir}/{slug}/" if flow_paths else "")
                 + f" to local branch {branch} ({out['commit']}). Push it and open a PR when ready.", data=out)

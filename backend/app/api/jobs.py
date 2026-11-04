@@ -11,7 +11,7 @@ from sqlmodel import func, select
 
 from app.config import get_settings
 from app.db import session
-from app.db.models import Event, Input, Job, JobStep, LlmCall, PrdGap, Requirement, Screen
+from app.db.models import Event, Input, Job, JobStep, LlmCall, PrdGap, Requirement, Run, Screen
 from app.engine.pipeline import create_steps, pipeline
 from app.engine.steps import BY_KEY, STEP_KEYS, STEPS
 from app.events import event_to_dict
@@ -407,6 +407,29 @@ def prd_markdown(job_id: str):
     if not p.exists():
         raise HTTPException(404, "PRD not read yet")
     return FileResponse(p, media_type="text/markdown; charset=utf-8")
+
+
+@router.get("/jobs/{job_id}/summary.md")
+def summary_markdown(job_id: str):
+    p = get_settings().job_dir(_get_job(job_id).id) / "artifacts" / "summary.md"
+    if not p.exists():
+        raise HTTPException(404, "No report yet: step 9 writes it")
+    return FileResponse(p, media_type="text/markdown; charset=utf-8", filename=f"{job_id}-summary.md")
+
+
+@router.get("/jobs/{job_id}/report")
+def report(job_id: str):
+    """Step 9's summary, with which runs still have an evidence report."""
+    p = get_settings().job_dir(_get_job(job_id).id) / "artifacts" / "summary.json"
+    if not p.exists():
+        raise HTTPException(404, "No report yet: step 9 writes it")
+    summary = json.loads(p.read_text())
+    ids = {r["run_id"] for r in summary.get("runs", [])} | {
+        pr.get("run_id") for f in summary.get("flows", []) for pr in (f.get("platforms") or {}).values()}
+    with session() as s:
+        runs = {r.id: r for r in s.exec(select(Run).where(Run.job_id == job_id, Run.id.in_([i for i in ids if i]))).all()}
+    summary["evidence"] = {i: bool(r.report_dir and (Path(r.report_dir) / "evidence.html").exists()) for i, r in runs.items()}
+    return summary
 
 
 @router.get("/inputs/{input_id}/download")
