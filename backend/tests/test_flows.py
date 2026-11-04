@@ -67,6 +67,21 @@ def test_lint_conventions():
     assert rules("appId: ${APP_ID}\n---\n- tapOn: { id: a_b }\n", subflow=True) == set()  # subflows: no name/tags/end rules
 
 
+def test_lint_finds_a_runflow_file_that_does_not_exist(tmp_path):
+    from app.maestro import lint
+
+    (tmp_path / "subflows").mkdir()
+    (tmp_path / "subflows" / "open_share_sheet.yaml").write_text("appId: ${APP_ID}\n---\n- tapOn: { id: a_b }\n")
+    (tmp_path / "share").mkdir()
+    flow = tmp_path / "share" / "tc_sf_014.yaml"
+    flow.write_text(GOOD)
+    kw = {"tc_id": "TC-SF-014", "feature_key": "SF", "requirement_ids": ["REQ-SF-03"]}
+    assert lint.errors(lint.lint_file(flow, **kw)) == []
+    flow.write_text(GOOD.replace("../subflows/", "subflows/"))
+    errs = lint.errors(lint.lint_file(flow, **kw))
+    assert len(errs) == 1 and errs[0].rule == 0 and "did you mean ../subflows/open_share_sheet.yaml" in errs[0].message
+
+
 def test_semantics_scan_and_patch():
     from app.config import get_settings
     from app.maestro import semantics

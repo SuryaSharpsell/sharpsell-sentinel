@@ -13,6 +13,7 @@ Subflows (no test case) get rules 1, 3, 4 and 7 only.
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 from dataclasses import asdict, dataclass
@@ -185,8 +186,29 @@ def check_syntax(path: Path, maestro: str | None) -> Issue | None:
                  int(m.group(1)) if m else None)
 
 
+def missing_subflows(text: str, folder: Path) -> list[Issue]:
+    """runFlow files are relative to the flow's own folder; Maestro only finds a wrong path when it runs."""
+    _, body_txt = _split(text)
+    try:
+        body = yaml.safe_load(body_txt) if body_txt.strip() else []
+    except yaml.YAMLError:
+        return []
+    flat: list[tuple[str, object]] = []
+    _walk(body if isinstance(body, list) else [], flat)
+    out = []
+    for name, arg in flat:
+        target = arg if isinstance(arg, str) else arg.get("file") if isinstance(arg, dict) else None
+        if name == "runFlow" and target and "${" not in str(target) and not (folder / str(target)).is_file():
+            near = sorted((os.path.relpath(p, folder) for p in folder.parent.glob(f"**/{Path(str(target)).name}")),
+                          key=lambda r: (r.count(os.sep), r))  # the nearest first
+            out.append(Issue(0, "error", f"runFlow file {target} does not exist (paths are relative to this flow's folder)"
+                             + (f"; did you mean {near[0]}?" if near else ""), _line_of(text, str(target))))
+    return out
+
+
 def lint_file(path: Path, *, maestro: str | None = None, **kw) -> list[Issue]:
-    issues = lint_text(path.read_text(errors="replace"), file_name=path.name, **kw)
+    text = path.read_text(errors="replace")
+    issues = lint_text(text, file_name=path.name, **kw) + missing_subflows(text, path.parent)
     if not any(i.level == "error" and i.rule == 0 for i in issues):
         syntax = check_syntax(path, maestro)
         if syntax:
