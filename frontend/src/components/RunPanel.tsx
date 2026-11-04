@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type Flow, type Platform } from "../api/client";
+import { api, type Flow, type JobFlow, type Platform } from "../api/client";
 import { ErrorNote, Spinner } from "./ui";
 
 const PLATFORMS: { key: Platform; label: string }[] = [
@@ -10,14 +10,18 @@ const PLATFORMS: { key: Platform; label: string }[] = [
 ];
 // Tags that mean a flow sends a real message or needs special data/links (config.yaml excludeTags)
 const RISKY = ["sends-message", "can-send"];
+const PRIORITIES = ["P0", "P1", "P2", "P3"];
+const STATE_STYLE: Record<string, string> = { passed: "text-emerald-700", blocked: "text-red-700" };
 
-/** Choose platform, device and flows, then Run. The Simulator / emulator / Chrome window is the live view. */
-export function RunPanel({ jobId, flows }: { jobId: string; flows: Flow[] }) {
+/** Choose platform, device and flows (this job's by priority, the default suite, or picked), then Run. */
+export function RunPanel({ jobId, flows, jobFlows }: { jobId: string; flows: Flow[]; jobFlows: JobFlow[] }) {
   const qc = useQueryClient();
   const [platform, setPlatform] = useState<Platform>("ios");
   const [deviceId, setDeviceId] = useState("");
-  const [mode, setMode] = useState<"default" | "pick">("default");
+  const [mode, setMode] = useState<"job" | "default" | "pick">(jobFlows.length ? "job" : "default");
   const [picked, setPicked] = useState<string[]>([]);
+  const [prios, setPrios] = useState<string[]>(["P0"]);
+  const [unticked, setUnticked] = useState<string[]>([]);
   const [install, setInstall] = useState(true);
   const [headless, setHeadless] = useState(false);
   const [booting, setBooting] = useState(false);
@@ -41,8 +45,21 @@ export function RunPanel({ jobId, flows }: { jobId: string; flows: Flow[] }) {
 
   const forPlatform = useMemo(() => flows.filter((f) => (platform === "web" ? f.platform === "web" : f.platform === "mobile")), [flows, platform]);
   const defaultCount = platform === "web" ? forPlatform.length : forPlatform.filter((f) => f.default).length;
-  const chosen = mode === "default" ? [] : picked.filter((p) => forPlatform.some((f) => f.file === p));
-  const risky = forPlatform.filter((f) => chosen.includes(f.file) && f.tags.some((t) => RISKY.includes(t)));
+  // this job's flows on this platform (web runs the web wrapper), narrowed by the priority chips
+  const mineJob = useMemo(
+    () => jobFlows.filter((f) => platform !== "web" || f.web_file).map((f) => ({ ...f, run: platform === "web" ? f.web_file! : f.file })),
+    [jobFlows, platform],
+  );
+  const jobPrios = PRIORITIES.filter((p) => mineJob.some((f) => f.priority === p));
+  const inPrio = mineJob.filter((f) => prios.includes(f.priority ?? ""));
+  const jobChosen = inPrio.filter((f) => !unticked.includes(f.file));
+  const chosen =
+    mode === "default" ? [] : mode === "job" ? jobChosen.map((f) => f.run) : picked.filter((p) => forPlatform.some((f) => f.file === p));
+  const risky =
+    mode === "job"
+      ? jobChosen.filter((f) => f.tags.some((t) => RISKY.includes(t))).map((f) => f.tc_id)
+      : forPlatform.filter((f) => chosen.includes(f.file) && f.tags.some((t) => RISKY.includes(t))).map((f) => f.stem);
+  const pickPrios = PRIORITIES.filter((p) => forPlatform.some((f) => f.priority === p));
 
   const boot = useMutation({
     mutationFn: (id: string) => api.bootDevice(platform, id),
@@ -53,7 +70,11 @@ export function RunPanel({ jobId, flows }: { jobId: string; flows: Flow[] }) {
     },
   });
   const run = useMutation({
-    mutationFn: () => api.startRun(jobId, { platform, device_id: platform === "web" ? "chromium" : deviceId, flows: chosen, install_build: install, headless }),
+    mutationFn: () =>
+      api.startRun(jobId, {
+        platform, device_id: platform === "web" ? "chromium" : deviceId, flows: chosen, install_build: install, headless,
+        ...(mode === "job" ? { source: "job" as const } : {}),
+      }),
     onSuccess: () => {
       setNote("");
       qc.invalidateQueries({ queryKey: ["runs", jobId] });
@@ -167,6 +188,12 @@ export function RunPanel({ jobId, flows }: { jobId: string; flows: Flow[] }) {
       <div>
         <label className="label">Flows</label>
         <div className="space-y-1.5 text-sm">
+          {jobFlows.length > 0 && (
+            <label className="flex items-center gap-2">
+              <input type="radio" checked={mode === "job"} onChange={() => setMode("job")} />
+              This job's flows ({mineJob.length}, written by Test Pilot) by priority
+            </label>
+          )}
           <label className="flex items-center gap-2">
             <input type="radio" checked={mode === "default"} onChange={() => setMode("default")} />
             {platform === "web" ? `All web flows (${defaultCount})` : `Default suite (${defaultCount}, from config.yaml; never sends messages)`}
@@ -176,6 +203,72 @@ export function RunPanel({ jobId, flows }: { jobId: string; flows: Flow[] }) {
             Pick flows
           </label>
         </div>
+        {mode === "job" && (
+          <div className="mt-2 space-y-2">
+            <div className="flex flex-wrap gap-1.5">
+              {jobPrios.map((p) => {
+                const on = prios.includes(p);
+                return (
+                  <button
+                    key={p}
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${on ? "bg-indigo-600 text-white ring-indigo-600" : "bg-white text-slate-600 ring-slate-300"}`}
+                    onClick={() => setPrios((x) => (on ? x.filter((y) => y !== p) : [...x, p]))}
+                  >
+                    {p} · {mineJob.filter((f) => f.priority === p).length}
+                  </button>
+                );
+              })}
+              {jobPrios.length > 1 && (
+                <button className="text-xs text-indigo-600 hover:underline" onClick={() => setPrios(jobPrios)}>
+                  All
+                </button>
+              )}
+            </div>
+            {inPrio.length ? (
+              <div className="max-h-64 space-y-0.5 overflow-y-auto rounded-lg border border-slate-200 p-1.5">
+                {inPrio.map((f) => (
+                  <label key={f.file} className="flex items-start gap-2 rounded px-1.5 py-1 text-sm hover:bg-slate-50">
+                    <input
+                      type="checkbox"
+                      className="mt-1"
+                      checked={!unticked.includes(f.file)}
+                      onChange={() => setUnticked((u) => (u.includes(f.file) ? u.filter((x) => x !== f.file) : [...u, f.file]))}
+                    />
+                    <span className="min-w-0">
+                      <span className="block truncate text-slate-800">
+                        <span className="mr-1.5 font-mono text-xs text-indigo-600">{f.tc_id}</span>
+                        {f.title}
+                      </span>
+                      <span className="block text-[11px] text-slate-400">
+                        {f.priority} · <span className={STATE_STYLE[f.state] ?? ""}>step 7: {f.state}</span>
+                        {f.results[platform] && ` · last run ${f.results[platform]!.status}`}
+                      </span>
+                    </span>
+                  </label>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500">No flows at {prios.join(", ") || "any priority"}{platform === "web" ? " for web" : ""}. Pick another priority.</p>
+            )}
+          </div>
+        )}
+        {mode === "pick" && pickPrios.length > 0 && (
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+            Select all:
+            {pickPrios.map((p) => (
+              <button
+                key={p}
+                className="rounded-full bg-white px-2 py-0.5 font-medium text-slate-600 ring-1 ring-inset ring-slate-300 hover:ring-indigo-400"
+                onClick={() => setPicked((x) => [...new Set([...x, ...forPlatform.filter((f) => f.priority === p).map((f) => f.file)])])}
+              >
+                {p}
+              </button>
+            ))}
+            <button className="text-indigo-600 hover:underline" onClick={() => setPicked([])}>
+              Clear
+            </button>
+          </div>
+        )}
         {mode === "pick" && (
           <div className="mt-2 max-h-64 space-y-0.5 overflow-y-auto rounded-lg border border-slate-200 p-1.5">
             {forPlatform.map((f) => (
@@ -187,7 +280,10 @@ export function RunPanel({ jobId, flows }: { jobId: string; flows: Flow[] }) {
                   onChange={() => setPicked((p) => (p.includes(f.file) ? p.filter((x) => x !== f.file) : [...p, f.file]))}
                 />
                 <span className="min-w-0">
-                  <span className="block truncate text-slate-800">{f.name}</span>
+                  <span className="block truncate text-slate-800">
+                    {f.priority && <span className="mr-1.5 text-xs font-medium text-slate-500">{f.priority}</span>}
+                    {f.name}
+                  </span>
                   <span className="block truncate font-mono text-[11px] text-slate-400">
                     {f.file}
                     {f.excluded_by.length > 0 && <span className="ml-1 text-amber-700">· {f.excluded_by.join(", ")}</span>}
@@ -199,13 +295,13 @@ export function RunPanel({ jobId, flows }: { jobId: string; flows: Flow[] }) {
         )}
         {risky.length > 0 && (
           <p className="mt-2 rounded-lg bg-amber-50 px-2.5 py-2 text-xs text-amber-900">
-            {risky.length} picked flow(s) can send a real WhatsApp message ({risky.map((f) => f.stem).join(", ")}). Use a test recipient.
+            {risky.length} picked flow(s) can send a real WhatsApp message ({risky.join(", ")}). Use a test recipient.
           </p>
         )}
       </div>
 
       <button className="btn-primary w-full" disabled={!canRun} onClick={() => run.mutate()}>
-        {run.isPending && <Spinner />} Run {mode === "pick" ? `${chosen.length} flow${chosen.length === 1 ? "" : "s"}` : "suite"}
+        {run.isPending && <Spinner />} Run {mode === "default" ? "suite" : `${chosen.length} flow${chosen.length === 1 ? "" : "s"}`}
       </button>
       <ErrorNote error={run.error || boot.error || studio.error || addBuild.error} />
       {note && <p className="text-xs text-slate-500">{note}</p>}

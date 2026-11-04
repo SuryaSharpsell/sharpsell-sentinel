@@ -6,16 +6,18 @@ import json
 import subprocess
 from pathlib import Path
 
+import yaml
 from fastapi import APIRouter, File, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlmodel import select
 
 from app.api.jobs import _get_job, _save_upload
 from app.config import get_settings
 from app.db import session
-from app.db.models import Input, Run, RunResult
-from app.maestro import devices
+from app.db.models import Flow, Input, Run, RunResult
+from app.maestro import devices, lint
 from app.maestro.flows import list_flows
+from app.maestro.workspace import suite_root
 from app.events import bus
 from app.maestro.runner import _builds, app_id_for, build_for, maestro_bin, runs
 from app.parsers import builds as builds_parser
@@ -45,6 +47,15 @@ def get_devices():
     return devices.list_devices()
 
 
+@router.get("/devices/{platform}/{device_id}/screen")
+def device_screen(platform: str, device_id: str):
+    try:
+        data, media = devices.screen(platform, device_id)
+    except devices.DeviceError as e:
+        raise HTTPException(404, str(e)) from e
+    return Response(data, media_type=media, headers={"Cache-Control": "no-store"})
+
+
 @router.post("/devices/boot")
 def boot_device(body: dict):
     try:
@@ -66,9 +77,39 @@ def get_flows(job_id: str):
     last: dict[str, dict[str, dict]] = {}
     for res, run in rows:
         last.setdefault(res.flow_file, {})[run.platform] = {"status": res.status, "run_id": run.id, "error": res.error}
+    plan = _plan_cases(job_id)
     for f in flows:
         f["results"] = last.get(f["stem"], {})
-    return {"suite": str(suite), "exists": suite.is_dir(), "flows": flows}
+        f["priority"] = min((plan[t][0] for t in f["tc_ids"] if t in plan), default=None)
+    return {"suite": str(suite), "exists": suite.is_dir(), "flows": flows, "job_flows": job_flows(job_id, plan, last)}
+
+
+def _plan_cases(job_id: str) -> dict[str, tuple[str, str]]:
+    """Test case ID -> (priority, title), from the approved plan (else the latest)."""
+    from app import versions
+
+    v = versions.get_version(job_id, "approved") or versions.get_version(job_id, "latest")
+    return {c.tc_id: (c.priority, c.title) for c in versions.cases(v.id)} if v else {}
+
+
+def job_flows(job_id: str, plan: dict[str, tuple[str, str]], last: dict[str, dict]) -> list[dict]:
+    """The flows Test Pilot wrote for this job (steps 6-7), in its draft suite, with their case's priority."""
+    root = suite_root(get_settings(), job_id)
+    with session() as s:
+        rows = s.exec(select(Flow).where(Flow.job_id == job_id).order_by(Flow.id)).all()
+    return [{"tc_id": f.tc_id, "title": plan.get(f.tc_id, ("", ""))[1], "priority": plan.get(f.tc_id, (None,))[0],
+             "state": f.state, "file": f.path,
+             "web_file": f.web_path if f.web_path and (root / f.web_path).exists() else None,
+             "tags": _tags(root / f.path), "results": last.get(Path(f.path).stem, {})}
+            for f in rows if (root / f.path).exists()]
+
+
+def _tags(path: Path) -> list[str]:
+    try:
+        head = yaml.safe_load(lint._split(path.read_text(errors="replace"))[0]) or {}
+    except yaml.YAMLError:
+        return []
+    return [str(t) for t in head.get("tags") or []] if isinstance(head, dict) else []
 
 
 @router.get("/flows/{path:path}")
@@ -100,12 +141,21 @@ async def start_run(job_id: str, body: dict):
     flows = [str(f) for f in body.get("flows") or []]
     if any(".." in f or f.startswith("/") for f in flows):
         raise HTTPException(400, "Flow paths must be inside the suite")
+    suite_dir = None
+    if body.get("source") == "job":  # the flows Test Pilot wrote, from the job's draft suite
+        root = suite_root(get_settings(), job_id)
+        if not flows:
+            raise HTTPException(400, "Pick at least one of this job's flows")
+        if missing := [f for f in flows if not (root / f).is_file()]:
+            raise HTTPException(400, f"Not in this job's flows: {', '.join(missing[:3])}")
+        suite_dir = str(root)
     run = Run(
         job_id=job_id, platform=platform, device_id=device_id, device_name=dev["name"],
         flows_json=json.dumps(flows), include_tags=",".join(body.get("include_tags") or []),
         exclude_tags=",".join(body.get("exclude_tags") or []),
         app_id=(body.get("app_id") or app_id_for(job, platform)) if platform != "web" else "",
         install_build=bool(body.get("install_build", True)), headless=bool(body.get("headless", False)),
+        suite_dir=suite_dir,
     )
     with session() as s:
         s.add(run)

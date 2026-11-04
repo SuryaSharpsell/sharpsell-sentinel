@@ -236,6 +236,9 @@ class RunManager:
                 _emit(run, "log", f"Checking the {PLATFORM_LABEL[run.platform]} build on {label}")
                 installed = await asyncio.to_thread(devices.install_build, run.platform, run.device_id, b[0], b[1], run.app_id)
                 _emit(run, "log", f"Installed {b[0].name} on {label}" if installed else f"{label} already has this build")
+        if run.platform == "android" and run.app_id:
+            # Android 13+ asks for notifications on first launch; the prompt covers the login and home screens
+            await asyncio.to_thread(devices.grant_notifications, run.device_id, run.app_id)
 
         cmd = build_command(run, out, web_url)
         (out / "command.txt").write_text(" ".join(c if " " not in c else f"'{c}'" for c in cmd) + "\n")

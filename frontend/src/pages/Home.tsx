@@ -58,6 +58,7 @@ export default function Home() {
               <tr>
                 <th className="px-4 py-2.5">Job</th>
                 <th className="px-4 py-2.5">App</th>
+                <th className="px-4 py-2.5">Test cases</th>
                 <th className="px-4 py-2.5">Current step</th>
                 <th className="px-4 py-2.5">Status</th>
                 <th className="px-4 py-2.5 text-right">Updated</th>
@@ -76,6 +77,9 @@ export default function Home() {
                   <td className="px-4 py-3 text-slate-600">
                     {APP_LABELS[j.app] ?? j.app} <span className="text-slate-400">· {j.environment}</span>
                   </td>
+                  <td className="px-4 py-3">
+                    <Results r={j.results} />
+                  </td>
                   <td className="px-4 py-3 text-slate-600">{j.current_step_label ?? "—"}</td>
                   <td className="px-4 py-3">
                     <StatusBadge status={j.status} />
@@ -86,6 +90,24 @@ export default function Home() {
             </tbody>
           </table>
         </div>
+      )}
+    </div>
+  );
+}
+
+/** Plan size, and each case's newest result on any device (cases that never ran aren't counted). */
+function Results({ r }: { r?: { cases: number; passed: number; failed: number } }) {
+  if (!r || (!r.cases && !r.passed && !r.failed)) return <span className="text-slate-400">—</span>;
+  return (
+    <div className="space-y-1">
+      <p className="text-slate-700">{r.cases} cases</p>
+      {r.passed + r.failed > 0 ? (
+        <div className="flex items-center gap-2 text-xs">
+          <span className="rounded-full bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700">{r.passed} passed</span>
+          <span className="rounded-full bg-red-50 px-2 py-0.5 font-medium text-red-700">{r.failed} failed</span>
+        </div>
+      ) : (
+        <p className="text-xs text-slate-400">Not run yet</p>
       )}
     </div>
   );

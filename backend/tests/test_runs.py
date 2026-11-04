@@ -216,6 +216,26 @@ def test_step_7_starts_a_device_or_says_there_is_none(client, sample_pdf, monkey
     assert c.msgs == ["No iOS device is running, so iOS is skipped"]
 
 
+def test_device_screen(client, monkeypatch):
+    from app.maestro import devices
+
+    monkeypatch.setattr(devices, "screen", lambda p, d: (b"\xff\xd8jpeg", "image/jpeg") if d == "emulator-5554" else
+                        (_ for _ in ()).throw(devices.DeviceError("not found")))
+    r = client.get("/api/devices/android/emulator-5554/screen")
+    assert r.status_code == 200 and r.headers["content-type"] == "image/jpeg" and r.headers["cache-control"] == "no-store"
+    assert client.get("/api/devices/android/emulator-9999/screen").status_code == 404
+
+
+def test_screen_refuses_odd_device_ids():
+    import pytest as _pytest
+
+    from app.maestro import devices
+
+    for bad in [("android", "x; rm -rf /"), ("web", "chromium"), ("ios", "")]:
+        with _pytest.raises(devices.DeviceError):
+            devices.screen(*bad)
+
+
 def test_install_again_when_the_app_is_gone(tmp_path, monkeypatch):
     from app.maestro import devices
 

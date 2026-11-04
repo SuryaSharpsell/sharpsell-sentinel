@@ -1,6 +1,6 @@
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { api, type Flow, type JobEvent, type Platform, type Run } from "../api/client";
+import { api, screenUrl, type Flow, type JobEvent, type Platform, type Run } from "../api/client";
 import { GeneratedFlows } from "../components/GeneratedFlows";
 import { RunPanel } from "../components/RunPanel";
 import { Empty, ErrorNote, Spinner, duration, timeAgo } from "../components/ui";
@@ -30,7 +30,7 @@ export default function JobFlows({ jobId, events, jobRunning }: { jobId: string;
   return (
     <div className="space-y-5">
       <div className="grid gap-5 lg:grid-cols-[minmax(320px,380px)_1fr]">
-        <RunPanel jobId={jobId} flows={flowData.flows} />
+        <RunPanel jobId={jobId} flows={flowData.flows} jobFlows={flowData.job_flows ?? []} />
         {live ? <LiveRun run={live} events={events} /> : (
           <Empty title="No runs yet">Pick a platform and device, then Run. The Simulator, emulator or Chrome window on your Mac shows the run live; each step ticks off here.</Empty>
         )}
@@ -99,6 +99,11 @@ function LiveRun({ run, events }: { run: Run; events: JobEvent[] }) {
   const cancel = useMutation({ mutationFn: () => api.cancelRun(run.id) });
   const active = run.status === "running" || run.status === "queued";
   const current = active ? tree[tree.length - 1]?.name : null;
+  const total = run.flows.length || null; // null: the default suite, count unknown until it ends
+  const finished = tree.filter((f) => f.status !== "running").length;
+  const runningFlow = active ? tree.find((f) => f.status === "running") : undefined;
+  const [screenOn, setScreenOn] = useState(true);
+  const mobile = run.platform !== "web";
 
   return (
     <div className="card flex min-h-[420px] flex-col">
@@ -131,7 +136,32 @@ function LiveRun({ run, events }: { run: Run; events: JobEvent[] }) {
           )}
         </div>
       </div>
-      <div className="flex-1 overflow-y-auto px-4 py-3">
+      {active && run.status === "running" && (
+        <div className="border-b border-slate-100 px-4 py-2.5">
+          <div className="flex items-baseline justify-between gap-3 text-sm">
+            <p className="min-w-0 truncate">
+              {runningFlow ? (
+                <>
+                  <span className="text-slate-500">Running {total ? `${Math.min(finished + 1, total)} of ${total}` : `flow ${finished + 1}`}:</span>{" "}
+                  <span className="font-medium text-slate-900">{runningFlow.name}</span>
+                </>
+              ) : (
+                <span className="text-slate-500">Starting{total ? ` (${total} flow${total === 1 ? "" : "s"})` : ""}…</span>
+              )}
+            </p>
+            <span className="shrink-0 text-xs text-slate-500">
+              {tree.filter((f) => f.status === "passed").length} passed · {tree.filter((f) => f.status === "failed").length} failed
+            </span>
+          </div>
+          {total && (
+            <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-slate-100">
+              <div className="h-full rounded-full bg-indigo-500 transition-all" style={{ width: `${(finished / total) * 100}%` }} />
+            </div>
+          )}
+        </div>
+      )}
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+      <div className="min-w-0 flex-1 overflow-y-auto px-4 py-3">
         {run.status === "queued" && <p className="text-sm text-slate-500">Waiting for the device: another run is using it.</p>}
         {run.status === "error" && <pre className="whitespace-pre-wrap rounded-lg bg-red-50 p-3 text-xs text-red-800">{run.error}</pre>}
         {active && !tree.length && run.status === "running" && (
@@ -169,6 +199,56 @@ function LiveRun({ run, events }: { run: Run; events: JobEvent[] }) {
           })}
         </ul>
       </div>
+      {mobile && (
+        <div className="shrink-0 border-t border-slate-100 p-3 md:w-[280px] md:border-l md:border-t-0">
+          <div className="mb-1.5 flex items-center justify-between text-xs text-slate-500">
+            <span>{run.device_name} {active ? "· live" : ""}</span>
+            <button className="text-indigo-600 hover:underline" onClick={() => setScreenOn((v) => !v)}>
+              {screenOn ? "Hide screen" : "Show screen"}
+            </button>
+          </div>
+          {screenOn && <DeviceScreen platform={run.platform} deviceId={run.device_id} live={active} />}
+        </div>
+      )}
+      </div>
+    </div>
+  );
+}
+
+/** The device's screen, refreshed about once a second while `live` (a picture each time the last one has loaded). */
+function DeviceScreen({ platform, deviceId, live }: { platform: Platform; deviceId: string; live: boolean }) {
+  const [tick, setTick] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  useEffect(() => {
+    setTick(Date.now());
+  }, [platform, deviceId, live]);
+  const next = (delay: number) => {
+    if (live) window.setTimeout(() => setTick(Date.now()), delay);
+  };
+  return (
+    <div className="relative flex min-h-[200px] items-center justify-center overflow-hidden rounded-xl bg-slate-900">
+      {tick > 0 && (
+        <img
+          src={`${screenUrl(platform, deviceId)}?t=${tick}`}
+          alt={`Screen of ${deviceId}`}
+          className={`max-h-[560px] w-full object-contain ${failed ? "hidden" : ""}`}
+          onLoad={() => {
+            setFailed(false);
+            setLoaded(true);
+            next(700);
+          }}
+          onError={() => {
+            setFailed(true);
+            next(3000);
+          }}
+        />
+      )}
+      {(failed || !loaded) && (
+        <p className="absolute px-4 text-center text-xs text-slate-400">
+          {failed ? "No picture: the device isn't running." : <Spinner className="mx-auto h-4 w-4" />}
+        </p>
+      )}
     </div>
   );
 }

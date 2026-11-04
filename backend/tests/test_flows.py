@@ -163,6 +163,23 @@ def test_steps_5_to_9_write_verify_fix_and_commit_flows(client, sample_pdf, monk
     summary = (get_settings().job_dir(job_id) / "artifacts" / "summary.md").read_text()
     assert "Flows written by Test Pilot" in summary and "proposed_ids.patch" in summary
 
+    # The Run panel: this job's flows with their priority, run from the draft suite; the home page counts results
+    from tests.test_runs import wait_run
+
+    fl = client.get(f"/api/jobs/{job_id}/flows").json()
+    jf = {f["tc_id"]: f for f in fl["job_flows"]}
+    assert set(jf) == set(pick) and all(f["priority"] and f["title"] and f["web_file"] for f in jf.values())
+    assert jf[plain["tc_id"]]["tags"][:1] == ["SF"]
+    r = client.post(f"/api/jobs/{job_id}/runs", json={"platform": "web", "device_id": "chromium", "source": "job",
+                                                       "flows": [jf[plain["tc_id"]]["web_file"]]})
+    assert r.status_code == 200, r.text
+    run = wait_run(client, r.json()["id"])
+    assert run["status"] == "passed" and run["suite_dir"].endswith("/suite")
+    assert client.post(f"/api/jobs/{job_id}/runs", json={"platform": "web", "device_id": "chromium", "source": "job",
+                                                          "flows": ["share-flow-v2/nope.yaml"]}).status_code == 400
+    home = next(j for j in client.get("/api/jobs").json() if j["id"] == job_id)
+    assert home["results"] == {"cases": home["results"]["cases"], "passed": len(pick), "failed": 0} and home["results"]["cases"] > 0
+
     # Retrying step 7 re-verifies nothing that passed; picking fewer cases and writing starts at step 6
     client.post(f"/api/jobs/{job_id}/steps/s7_verify/retry")
     job = wait_for(client, job_id)

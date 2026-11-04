@@ -3,12 +3,15 @@ Maestro's Chrome for web. Shut-down simulators and AVDs are listed so the UI can
 
 Builds are installed with `xcrun simctl install` / `adb install -r`, and only when the build changed or the
 app is gone from the device: the sha256 of the last install per device and app is kept in data/installs.json.
-Steps 7-8 start a device themselves when none is running (`start_one`).
+Steps 7-8 start a device themselves when none is running (`start_one`). `screen` is the live picture the Flows
+tab shows next to a run (adb screencap / simctl io screenshot, shrunk to a JPEG with sips).
 """
 from __future__ import annotations
 
 import json
+import re
 import subprocess
+import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -119,8 +122,12 @@ def boot(platform: str, device_id: str) -> str:
         emulator = find_android_tool("emulator")
         if not emulator:
             raise DeviceError("The Android emulator is not installed (Android Studio > SDK Manager > Android Emulator)")
-        subprocess.Popen([emulator, "-avd", device_id], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+        if not SAFE_ID.match(device_id):
+            raise DeviceError("No such emulator")
+        # started through a shell that exits at once, so the emulator isn't Test Pilot's child: restarting or
+        # closing Test Pilot leaves it running
+        subprocess.run(["/bin/sh", "-c", 'nohup "$0" -avd "$1" >/dev/null 2>&1 &', emulator, device_id],
+                       stdin=subprocess.DEVNULL, start_new_session=True, timeout=10)
         return "Emulator is starting; it shows up as booted in about a minute"
     raise DeviceError(f"Can't boot a {platform} device")
 
@@ -147,6 +154,18 @@ def start_one(platform: str, timeout: int = 240) -> dict | None:
         time.sleep(5)
 
 
+def grant_notifications(device_id: str, app_id: str) -> bool:
+    """Grants Android 13+'s notification permission, so its prompt doesn't cover the app. False when it can't."""
+    adb = find_android_tool("adb")
+    if not adb:
+        return False
+    try:
+        _run([adb, "-s", device_id, "shell", "pm", "grant", app_id, "android.permission.POST_NOTIFICATIONS"], timeout=15)
+        return True
+    except DeviceError:  # older Android, or the app doesn't ask for it
+        return False
+
+
 def app_installed(platform: str, device_id: str, app_id: str) -> bool | None:
     """Is the app on the device? None when it can't be checked."""
     if platform == "android":
@@ -164,6 +183,48 @@ def app_installed(platform: str, device_id: str, app_id: str) -> bool | None:
         except DeviceError:
             return False
     return None
+
+
+_screen_lock = threading.Lock()
+_screens: dict[str, tuple[float, bytes, str]] = {}
+SAFE_ID = re.compile(r"^[A-Za-z0-9._:-]{1,80}$")
+
+
+def screen(platform: str, device_id: str, width: int = 720) -> tuple[bytes, str]:
+    """A current picture of a booted simulator / emulator: (bytes, media type). Kept for half a second, so two
+    viewers don't capture twice."""
+    if platform not in ("ios", "android") or not SAFE_ID.match(device_id):
+        raise DeviceError("No such device")
+    key = f"{platform}:{device_id}"
+    with _screen_lock:
+        hit = _screens.get(key)
+        if hit and time.monotonic() - hit[0] < 0.5:
+            return hit[1], hit[2]
+        folder = get_settings().data_dir / "screens"
+        folder.mkdir(parents=True, exist_ok=True)
+        png = folder / f"{re.sub(r'[^A-Za-z0-9]', '_', key)}.png"
+        if platform == "android":
+            adb = find_android_tool("adb")
+            if not adb:
+                raise DeviceError("adb is not installed")
+            try:
+                r = subprocess.run([adb, "-s", device_id, "exec-out", "screencap", "-p"], capture_output=True, timeout=10)
+            except subprocess.TimeoutExpired as e:
+                raise DeviceError("screencap timed out") from e
+            if r.returncode != 0 or not r.stdout.startswith(b"\x89PNG"):
+                raise DeviceError((r.stderr or b"").decode(errors="replace").strip()[:200] or "The emulator gave no picture")
+            png.write_bytes(r.stdout)
+        else:
+            _run(["xcrun", "simctl", "io", device_id, "screenshot", "--type=png", str(png)], timeout=10)
+        jpg = png.with_suffix(".jpg")
+        try:
+            _run(["sips", "-Z", str(width), "-s", "format", "jpeg", "-s", "formatOptions", "70", str(png), "--out", str(jpg)],
+                 timeout=10)
+            out = (jpg.read_bytes(), "image/jpeg")
+        except DeviceError:  # sips is macOS-only; send the PNG as it is
+            out = (png.read_bytes(), "image/png")
+        _screens[key] = (time.monotonic(), *out)
+        return out
 
 
 def reset_maestro_driver(platform: str, device_id: str) -> None:

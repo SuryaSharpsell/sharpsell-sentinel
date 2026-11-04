@@ -32,6 +32,7 @@ export interface Job {
   counts?: { requirements: number; open_gaps: number; screens: number };
   ai_usage?: { calls: number; input_tokens: number; output_tokens: number };
   plan?: { version: number; source: string; approved: boolean; cases: number } | null;
+  results?: { cases: number; passed: number; failed: number }; // jobs list: each case's newest run result
   ai: JobAi;
 }
 
@@ -274,6 +275,19 @@ export interface Flow {
   default: boolean;
   excluded_by: string[];
   results: Partial<Record<Platform, { status: string; run_id: number; error: string | null }>>;
+  priority: string | null; // from this job's plan, when the flow has one of its case IDs
+}
+
+/** A flow Test Pilot wrote for this job (steps 6-7), in the job's draft suite. */
+export interface JobFlow {
+  tc_id: string;
+  title: string;
+  priority: string | null;
+  state: GenState;
+  file: string;
+  web_file: string | null;
+  tags: string[];
+  results: Partial<Record<Platform, { status: string; run_id: number; error: string | null }>>;
 }
 
 export interface RunResult {
@@ -366,6 +380,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+export const screenUrl = (platform: Platform, deviceId: string) =>
+  `/api/devices/${platform}/${encodeURIComponent(deviceId)}/screen`;
+
 export const api = {
   meta: () => request<Meta>("/api/meta"),
   jobs: () => request<Job[]>("/api/jobs"),
@@ -397,7 +414,7 @@ export const api = {
   },
   devices: () => request<Device[]>("/api/devices"),
   bootDevice: (platform: Platform, id: string) => request<{ message: string }>("/api/devices/boot", json("POST", { platform, id })),
-  flows: (id: string) => request<{ suite: string; exists: boolean; flows: Flow[] }>(`/api/jobs/${id}/flows`),
+  flows: (id: string) => request<{ suite: string; exists: boolean; flows: Flow[]; job_flows: JobFlow[] }>(`/api/jobs/${id}/flows`),
   flowYaml: (file: string) => request<{ file: string; yaml: string }>(`/api/flows/${file}`),
   builds: (id: string) =>
     request<Record<"ios" | "android", { app_id: string; has_build: boolean; file: string | null; version: string | null }>>(`/api/jobs/${id}/builds`),
@@ -409,7 +426,10 @@ export const api = {
   },
   runs: (id: string) => request<Run[]>(`/api/jobs/${id}/runs`),
   run: (runId: number) => request<Run>(`/api/runs/${runId}`),
-  startRun: (id: string, body: { platform: Platform; device_id: string; flows: string[]; install_build: boolean; headless: boolean }) =>
+  startRun: (
+    id: string,
+    body: { platform: Platform; device_id: string; flows: string[]; install_build: boolean; headless: boolean; source?: "job" },
+  ) =>
     request<Run>(`/api/jobs/${id}/runs`, json("POST", body)),
   cancelRun: (runId: number) => request<{ ok: boolean }>(`/api/runs/${runId}/cancel`, { method: "POST" }),
   maestroStudio: () => request<{ ok: boolean; message: string }>("/api/tools/maestro-studio", { method: "POST" }),

@@ -11,7 +11,7 @@ from sqlmodel import func, select
 
 from app.config import get_settings
 from app.db import session
-from app.db.models import Event, Input, Job, JobStep, LlmCall, PrdGap, Requirement, Run, Screen
+from app.db.models import Event, Input, Job, JobStep, LlmCall, PrdGap, Requirement, Run, RunResult, Screen
 from app.engine.pipeline import create_steps, pipeline
 from app.engine.steps import BY_KEY, STEP_KEYS, STEPS
 from app.events import event_to_dict
@@ -294,9 +294,30 @@ async def create_job(
 
 @router.get("/jobs")
 def list_jobs():
+    from app import versions
+
     with session() as s:
         jobs = s.exec(select(Job).order_by(Job.created_at.desc())).all()
-    return [_job_out(j) for j in jobs]
+        rows = s.exec(select(RunResult.flow_name, RunResult.status, Run.job_id, Run.id)
+                      .join(Run, RunResult.run_id == Run.id).order_by(Run.id)).all()
+    latest: dict[str, dict[str, str]] = {}  # job -> test case -> its newest result on any platform
+    for name, status, job_id, _ in rows:
+        m = TC_ID.match(name or "")
+        if m:
+            latest.setdefault(job_id, {})[m.group(1)] = status
+    out = []
+    for j in jobs:
+        d = _job_out(j)
+        lv = versions.latest(j.id)
+        res = latest.get(j.id, {})
+        d["results"] = {"cases": versions.count_cases([lv.id]).get(lv.id, 0) if lv else 0,
+                        "passed": sum(v == "passed" for v in res.values()),
+                        "failed": sum(v != "passed" for v in res.values())}
+        out.append(d)
+    return out
+
+
+TC_ID = re.compile(r"^(TC-[A-Z0-9]+-\d+)\b")
 
 
 @router.get("/jobs/{job_id}")

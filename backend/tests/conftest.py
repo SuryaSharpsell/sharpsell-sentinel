@@ -78,6 +78,7 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(dev_mod, "list_devices", lambda: [dict(d) for d in FAKE_DEVICES])
     installs = []
     monkeypatch.setattr(dev_mod, "install_build", lambda *a: installs.append(a) or True)
+    monkeypatch.setattr(dev_mod, "grant_notifications", lambda *a: True)
     monkeypatch.setattr(dev_mod, "boot", lambda platform, id: f"booting {id}")
     for k in ("LOGIN_EMAIL", "LOGIN_OTP"):
         monkeypatch.delenv(k, raising=False)
