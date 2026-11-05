@@ -3,6 +3,7 @@ Test Pilot wrote (state per platform, YAML, last error, lint, runs)."""
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
@@ -15,7 +16,8 @@ from app.config import get_settings
 from app.db import session
 from app.db.models import Flow, IdContract, Input, Job, JobStep, Run, now
 from app.engine.pipeline import pipeline
-from app.maestro import semantics
+from app.engine.steps.s5_ids import id_set
+from app.maestro import lint, semantics
 from app.maestro.workspace import flow_cases, save_selection, selected_tc_ids, suite_root
 
 router = APIRouter(prefix="/api")
@@ -109,7 +111,7 @@ def set_code_path(job_id: str, body: dict):
     return {"ok": True, "code_path": value}
 
 
-def flow_out(f: Flow, case: dict | None = None, ids: dict | None = None) -> dict:
+def flow_out(f: Flow, case: dict | None = None, ids: dict | None = None, known=None) -> dict:
     return {
         "id": f.id, "tc_id": f.tc_id, "title": case["title"] if case else "", "priority": case["priority"] if case else "",
         "platforms": case["platforms"] if case else [], "path": f.path, "web_path": f.web_path, "state": f.state,
@@ -118,7 +120,24 @@ def flow_out(f: Flow, case: dict | None = None, ids: dict | None = None) -> dict
         "lint": json.loads(f.lint_json or "[]"), "updated_at": f.updated_at.isoformat(),
         "approved_at": f.approved_at.isoformat() if f.approved_at else None,
         "ids": ids,
+        "unknown_ids": _unknown_ids(f, known),
     }
+
+
+def _unknown_ids(f: Flow, known) -> list[str]:
+    """IDs the flow's YAML (and the feature subflows it runs) uses that the app doesn't have."""
+    if known is None:
+        return []
+    p = suite_root(get_settings(), f.job_id) / f.path
+    if not p.exists():
+        return []
+    text = p.read_text(errors="replace")
+    out = [i for i in lint.selector_ids(text) if i not in known]
+    for issue in lint.subflow_issues(p, text, known):
+        m = re.match(r"Subflow \S+: id (\S+) is not one of", issue.message)
+        if m and m.group(1) not in out:
+            out.append(m.group(1))
+    return out
 
 
 def _case_ids(job_id: str) -> dict[str, dict]:
@@ -147,6 +166,7 @@ def generated(job_id: str):
     by_id = {c["tc_id"]: c for c in cases}
     metrics_p = _artifacts(job_id) / "pilot_metrics.json"
     ids = _case_ids(job_id)
+    known = id_set(job_id, st)
     with session() as ss:
         s7 = ss.exec(select(JobStep).where(JobStep.job_id == job_id, JobStep.step_key == "s7_verify")).first()
     return {
@@ -155,7 +175,7 @@ def generated(job_id: str):
                         "ids": ids.get(c["tc_id"])}
                        for c in cases],
         "review": {"required": st.flows_review, "waiting": bool(s7 and s7.status == "waiting")},
-        "flows": [flow_out(f, by_id.get(f.tc_id), ids.get(f.tc_id)) for f in flows.values() if f.tc_id in chosen],
+        "flows": [flow_out(f, by_id.get(f.tc_id), ids.get(f.tc_id), known) for f in flows.values() if f.tc_id in chosen],
         "defaults": {"priorities": st.flows_priorities, "max_cases": st.flows_max_cases, "tries": st.flows_tries,
                      "passes": st.flows_passes},
         "custom_selection": (_artifacts(job_id) / "flow_selection.json").exists(),
@@ -195,8 +215,13 @@ async def approve_flows(job_id: str, body: dict):
     chosen = selected_tc_ids(st, job_id, latest_ok=True)
     with session() as s:
         flows = {f.tc_id: f for f in s.exec(select(Flow).where(Flow.job_id == job_id)).all()}
+        known = id_set(job_id, st)
         reviewable = {t for t, f in flows.items() if t in chosen and f.state != "drafting"
                       and not (f.state == "blocked" and f.blocked_reason in ("lint", "missing_id")) and (root / f.path).exists()}
+        bad = sorted(t for t in want & reviewable if _unknown_ids(flows[t], known))
+        if bad:
+            raise HTTPException(400, f"These flows use IDs the app doesn't have, so they can't be approved: {', '.join(bad[:10])}"
+                                + (f" and {len(bad) - 10} more" if len(bad) > 10 else "") + ". Retry step 6 to rewrite them.")
         if not want & reviewable:
             raise HTTPException(400, "Pick at least one written flow to approve")
         for t in want & reviewable:
@@ -227,7 +252,7 @@ def generated_flow(flow_id: int):
     read = lambda rel: (root / rel).read_text() if rel and (root / rel).exists() else None  # noqa: E731
     mine = [r for r in all_runs if {f.path, f.web_path} & set(json.loads(r.flows_json or "[]"))][:30]
     return {
-        **flow_out(f, case, _case_ids(f.job_id).get(f.tc_id)), "yaml": read(f.path), "web_yaml": read(f.web_path),
+        **flow_out(f, case, _case_ids(f.job_id).get(f.tc_id), id_set(f.job_id)), "yaml": read(f.path), "web_yaml": read(f.web_path),
         "runs": [{"id": r.id, "platform": r.platform, "status": r.status, "source": r.source, "error": (r.error or "")[:300],
                   "started_at": r.started_at.isoformat() if r.started_at else None} for r in mine],
     }

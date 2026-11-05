@@ -467,8 +467,20 @@ def test_step_7_waits_for_flow_approval(client, sample_pdf, monkeypatch):
     gen = client.get(f"/api/jobs/{job_id}/generated").json()
     assert gen["review"] == {"required": True, "waiting": True}
     assert all(f["state"] == "ready" and f["approved_at"] is None for f in gen["flows"])
+    assert all(f["unknown_ids"] == [] for f in gen["flows"])
     keep, drop = gen["flows"][0]["tc_id"], [f["tc_id"] for f in gen["flows"][1:]]
     assert client.post(f"/api/jobs/{job_id}/generated/approve", json={"tc_ids": []}).status_code == 400
+
+    # a flow whose YAML uses an ID the app doesn't have is shown as such and can't be approved
+    other = gen["flows"][1]
+    path = get_settings().job_dir(job_id) / "suite" / other["path"]
+    original = path.read_text()
+    path.write_text(original.replace("id: share_button", "id: share_made_up", 1))
+    shown = next(f for f in client.get(f"/api/jobs/{job_id}/generated").json()["flows"] if f["tc_id"] == other["tc_id"])
+    assert shown["unknown_ids"] == ["share_made_up"]
+    r = client.post(f"/api/jobs/{job_id}/generated/approve", json={"tc_ids": [keep, other["tc_id"]]})
+    assert r.status_code == 400 and other["tc_id"] in r.json()["detail"]
+    path.write_text(original)
     r = client.post(f"/api/jobs/{job_id}/generated/approve", json={"tc_ids": [keep]}).json()
     assert r == {"approved": [keep], "dropped": sorted(drop), "resumed": True}
     job = wait_for(client, job_id)

@@ -91,7 +91,7 @@ export function GeneratedFlows({ jobId, stepsBusy }: { jobId: string; stepsBusy:
                       </span>
                     )}
                   </td>
-                  <td className="px-3 py-2"><IdsChip ids={f.ids} /></td>
+                  <td className="px-3 py-2"><IdsChip ids={f.ids} unknown={f.unknown_ids} /></td>
                   {(["ios", "android", "web"] as Platform[]).map((p) => <td key={p} className="px-3 py-2 text-xs"><PlatformCell flow={f} p={p} /></td>)}
                   <td className="px-3 py-2 text-xs text-slate-600">{f.attempts || "–"}</td>
                 </tr>
@@ -111,8 +111,14 @@ function reviewable(f: GenFlow): boolean {
   return f.state !== "drafting" && !(f.state === "blocked" && (f.blocked_reason === "lint" || f.blocked_reason === "missing_id"));
 }
 
-/** Whether the app has every semantics ID the case needs (step 5's element list). */
-function IdsChip({ ids }: { ids: CaseIds | null }) {
+/** Whether the app has every semantics ID the case needs (step 5's element list) and the YAML uses. */
+function IdsChip({ ids, unknown = [] }: { ids: CaseIds | null; unknown?: string[] }) {
+  if (unknown.length)
+    return (
+      <span className="text-xs text-red-700" title={unknown.join("\n")}>
+        ✗ YAML uses {unknown.length} ID{unknown.length === 1 ? "" : "s"} the app doesn't have: {unknown.slice(0, 2).join(", ")}{unknown.length > 2 ? "…" : ""}
+      </span>
+    );
   if (!ids) return <span className="text-xs text-slate-400">no element list</span>;
   if (ids.missing.length)
     return (
@@ -126,7 +132,9 @@ function IdsChip({ ids }: { ids: CaseIds | null }) {
 // ---------------------------------------------------------------- review before step 7
 function ReviewCard({ jobId, gen, busy, onOpen }: { jobId: string; gen: Generated; busy: boolean; onOpen: (id: number) => void }) {
   const qc = useQueryClient();
-  const pending = gen.flows.filter((f) => reviewable(f) && !f.approved_at && f.state !== "passed");
+  const waiting = gen.flows.filter((f) => reviewable(f) && !f.approved_at && f.state !== "passed");
+  const pending = waiting.filter((f) => !f.unknown_ids.length);
+  const madeUp = waiting.filter((f) => f.unknown_ids.length);
   const noIds = gen.flows.filter((f) => f.state === "blocked" && f.blocked_reason === "missing_id");
   const [skip, setSkip] = useState<Set<string>>(new Set());
   const approve = useMutation({
@@ -137,7 +145,7 @@ function ReviewCard({ jobId, gen, busy, onOpen }: { jobId: string; gen: Generate
       qc.invalidateQueries({ queryKey: ["job", jobId] });
     },
   });
-  if (!gen.review.required || (!pending.length && !noIds.length)) return null;
+  if (!gen.review.required || (!waiting.length && !noIds.length)) return null;
   const n = pending.length - skip.size;
   const toggle = (t: string) => setSkip((s) => {
     const next = new Set(s);
@@ -181,6 +189,26 @@ function ReviewCard({ jobId, gen, busy, onOpen }: { jobId: string; gen: Generate
             </li>
           ))}
         </ul>
+      )}
+      {madeUp.length > 0 && (
+        <div className="border-t border-slate-100 bg-red-50/40 px-4 py-2.5">
+          <p className="text-xs font-medium text-red-800">
+            {madeUp.length} flow{madeUp.length === 1 ? "" : "s"} can't be approved: the YAML uses semantics IDs the app doesn't have.
+            Retry step 6 to rewrite them with the app's IDs.
+          </p>
+          <ul className="mt-1.5 max-h-48 space-y-1 overflow-y-auto text-xs">
+            {madeUp.map((f) => (
+              <li key={f.id} className="flex gap-2">
+                <span className="min-w-0 flex-1 truncate">
+                  <span className="mr-2 font-mono text-indigo-600">{f.tc_id}</span>
+                  <span className="text-slate-700">{f.title}</span>
+                  <span className="font-mono text-red-700"> · {f.unknown_ids.join(", ")}</span>
+                </span>
+                <button className="shrink-0 text-indigo-600 hover:underline" onClick={() => onOpen(f.id)}>View YAML</button>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {noIds.length > 0 && (
         <div className="border-t border-slate-100 bg-red-50/40 px-4 py-2.5">

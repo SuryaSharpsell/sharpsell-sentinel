@@ -266,6 +266,7 @@ export interface GenFlow {
   updated_at: string;
   approved_at: string | null;
   ids: CaseIds | null;
+  unknown_ids: string[]; // IDs its YAML uses that the app doesn't have
 }
 
 export interface GenFlowDetail extends GenFlow {

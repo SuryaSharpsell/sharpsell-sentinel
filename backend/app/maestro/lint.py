@@ -201,6 +201,29 @@ def check_syntax(path: Path, maestro: str | None) -> Issue | None:
                  int(m.group(1)) if m else None)
 
 
+def selector_ids(text: str) -> list[str]:
+    """The semantics IDs a flow selects or checks (id: selectors), in order, once each."""
+    _, body_txt = _split(text)
+    try:
+        body = yaml.safe_load(body_txt) if body_txt.strip() else []
+    except yaml.YAMLError:
+        return []
+    flat: list[tuple[str, object]] = []
+    _walk(body if isinstance(body, list) else [], flat)
+    out: list[str] = []
+    for name, arg in flat:
+        sel = arg
+        if name == "scrollUntilVisible" and isinstance(arg, dict):
+            sel = arg.get("element")
+        elif name == "extendedWaitUntil" and isinstance(arg, dict):
+            sel = arg.get("visible", arg.get("notVisible"))
+        elif name not in SELECTOR_CMDS:
+            continue
+        if _selector_kind(sel) == "id" and str(sel["id"]) not in out:
+            out.append(str(sel["id"]))
+    return out
+
+
 def _runflow_targets(text: str) -> list[str]:
     _, body_txt = _split(text)
     try:
