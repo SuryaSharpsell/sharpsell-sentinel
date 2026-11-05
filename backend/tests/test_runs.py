@@ -325,3 +325,29 @@ def test_add_or_replace_a_build_on_an_existing_job(client, sample_pdf, ios_app_z
     assert client.post(f"/api/jobs/{job_id}/builds", files={"file": ("notes.txt", b"x", "text/plain")}).status_code == 400
     bad = client.post(f"/api/jobs/{job_id}/builds", files={"file": ("broken.zip", b"not a zip", "application/zip")})
     assert bad.status_code == 400
+
+
+def test_keep_awake_while_anything_works(monkeypatch):
+    from app import keepawake
+
+    started = []
+
+    class FakeProc:
+        def __init__(self, cmd, **kw):
+            started.append(cmd)
+            self.done = False
+
+        def poll(self):
+            return 0 if self.done else None
+
+        def terminate(self):
+            self.done = True
+
+    monkeypatch.setattr(keepawake.shutil, "which", lambda name: "/usr/bin/caffeinate")
+    monkeypatch.setattr(keepawake.subprocess, "Popen", FakeProc)
+    with keepawake.held():
+        with keepawake.held():  # a run inside a step: still one caffeinate
+            assert keepawake.active()
+        assert keepawake.active()
+    assert not keepawake.active() and len(started) == 1
+    assert started[0][:2] == ["/usr/bin/caffeinate", "-ims"] and started[0][2:] == ["-w", str(keepawake.os.getpid())]

@@ -22,6 +22,7 @@ from app.config import get_settings
 from app.db import session
 from app.db.models import Input, Job, Run, RunResult, now
 from app.events import bus
+from app.keepawake import held
 from app.maestro import devices
 from app.maestro.output_parser import LogFollower, parse_summary
 from app.maestro.results import parse_run
@@ -214,7 +215,8 @@ class RunManager:
             async with lock:
                 if run_id in self._cancelled:
                     return _update(run_id, status="cancelled", ended_at=now())
-                return await self._execute(run_id, job, web_url, label)
+                with held():
+                    return await self._execute(run_id, job, web_url, label)
         except Exception as e:  # noqa: BLE001  keep the server up; the run shows the error
             run = _update(run_id, status="error", error=f"{type(e).__name__}: {e}", ended_at=now())
             _emit(run, "run.finished", f"Run {run.id} on {label} could not run: {e}", level="error", status="error")

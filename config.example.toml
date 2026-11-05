@@ -31,6 +31,8 @@ pass_env = ["LOGIN_EMAIL", "LOGIN_OTP"]
 web_screen_size = "1440x900"
 # Steps 7-8: when no simulator / emulator is running for a platform the job has a build for, start the first one
 auto_boot = true
+# Keep the Mac awake (caffeinate) while a step or a run is working
+keep_awake = true
 # Git branch step 9 starts testpilot/<feature> from ("" = the app repo's current HEAD commit)
 base_branch = ""
 

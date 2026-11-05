@@ -14,6 +14,7 @@ from app.db.models import Job, JobStep, now
 from app.engine.context import Cancelled, StepContext, StepError
 from app.engine.steps import BY_KEY, STEP_KEYS, STEPS, runner_for
 from app.events import bus
+from app.keepawake import held
 
 log = logging.getLogger("testpilot.pipeline")
 
@@ -124,22 +125,23 @@ class Pipeline:
         _set_job(job_id, "running", msg="Job started" if not any(st.status == "done" for st in steps.values()) else "Job resumed")
         current = None
         try:
-            for step in STEPS:
-                if steps[step.key].status in ("done", "skipped"):
-                    continue
-                if step.run is None and not dry_run:  # not built yet: mark quietly, don't "start" it
-                    _set_step(job_id, step.key, "skipped", summary=f"Not built yet (arrives in {step.milestone})")
-                    continue
-                current = step.key
-                _set_job(job_id, "running", current_step=step.key)
-                _set_step(job_id, step.key, "running")
-                ctx = StepContext(job_id=job_id, step_key=step.key, settings=settings, cancel_flag=cancel_flag)
-                result = await runner_for(step, dry_run)(ctx)
-                _set_step(job_id, step.key, result.status, summary=result.summary)
-                if result.status == "waiting":
-                    _set_job(job_id, "waiting", msg=f"Waiting for you: {step.label}")
-                    return
-            _set_job(job_id, "done", current_step="", msg="Job finished")
+            with held():  # a sleeping Mac stalls the device and the local model
+                for step in STEPS:
+                    if steps[step.key].status in ("done", "skipped"):
+                        continue
+                    if step.run is None and not dry_run:  # not built yet: mark quietly, don't "start" it
+                        _set_step(job_id, step.key, "skipped", summary=f"Not built yet (arrives in {step.milestone})")
+                        continue
+                    current = step.key
+                    _set_job(job_id, "running", current_step=step.key)
+                    _set_step(job_id, step.key, "running")
+                    ctx = StepContext(job_id=job_id, step_key=step.key, settings=settings, cancel_flag=cancel_flag)
+                    result = await runner_for(step, dry_run)(ctx)
+                    _set_step(job_id, step.key, result.status, summary=result.summary)
+                    if result.status == "waiting":
+                        _set_job(job_id, "waiting", msg=f"Waiting for you: {step.label}")
+                        return
+                _set_job(job_id, "done", current_step="", msg="Job finished")
         except (asyncio.CancelledError, Cancelled):
             if current:
                 _set_step(job_id, current, "failed", error="Cancelled by user")

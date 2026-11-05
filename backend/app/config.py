@@ -35,6 +35,7 @@ class Settings:
     maestro_pass_env: list[str] = field(default_factory=lambda: ["LOGIN_EMAIL", "LOGIN_OTP"])
     maestro_web_screen_size: str = "1440x900"
     auto_boot: bool = True  # steps 7-8: start a simulator / emulator when none is running
+    keep_awake: bool = True  # caffeinate while a step or run works, so the Mac doesn't sleep mid-run
     git_base_branch: str = ""
     flows_code_path: str = ""  # app-repo folder step 5 searches for semantics IDs ("" = the whole repo)
     flows_priorities: list[str] = field(default_factory=lambda: ["P0"])  # cases steps 6-7 pick by default
@@ -120,6 +121,7 @@ def get_settings() -> Settings:
         maestro_pass_env=list(raw.get("maestro", {}).get("pass_env", ["LOGIN_EMAIL", "LOGIN_OTP"])),
         maestro_web_screen_size=str(raw.get("maestro", {}).get("web_screen_size", "1440x900")),
         auto_boot=bool(raw.get("maestro", {}).get("auto_boot", True)),
+        keep_awake=bool(raw.get("maestro", {}).get("keep_awake", True)),
         git_base_branch=raw.get("maestro", {}).get("base_branch", ""),
         flows_code_path=str(raw.get("flows", {}).get("code_path", "")),
         flows_priorities=list(raw.get("flows", {}).get("priorities", ["P0"])),
