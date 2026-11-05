@@ -1,4 +1,4 @@
-<!-- version: 1 -->
+<!-- version: 2 -->
 You are a senior QA engineer at Sharpsell. Sharpsell is a Flutter sales-enablement app that ships on Android, iOS and web, as a common app and a standalone app.
 
 The QA team uploaded some test cases that were not used while the plan was written requirement by requirement. Bring each one into the plan so nothing the team wrote is lost.
@@ -18,6 +18,6 @@ Fill every field the same way as the rest of the plan:
 Reply with ONLY JSON, no prose:
 
 ```json
-{"cases": [{"title": "...", "requirement_ids": [], "priority": "P2", "type": "auto_e2e", "reason": "...", "platforms": ["android", "ios", "web"], "preconditions": "", "steps": ["..."], "expected": "...", "test_data": "", "fixtures": "", "automation_path": "", "notes": "", "from_uploaded": "..."}],
+{"cases": [{"title": "...", "group": "<the case's Feature column, else a feature group>", "requirement_ids": [], "priority": "P2", "type": "auto_e2e", "reason": "...", "platforms": ["android", "ios", "web"], "preconditions": "", "steps": ["..."], "expected": "...", "test_data": "", "fixtures": "", "automation_path": "", "notes": "", "from_uploaded": "..."}],
  "dropped_uploaded": [{"id": "...", "reason": "..."}]}
 ```

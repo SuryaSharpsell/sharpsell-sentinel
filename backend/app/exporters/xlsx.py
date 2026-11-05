@@ -20,7 +20,7 @@ GROUP_FILL = {
     "removed": PatternFill("solid", fgColor="FEE2E2"),
     "changed": PatternFill("solid", fgColor="FEF3C7"),
 }
-WIDTHS = {"ID": 14, "Title": 40, "Requirement": 16, "Priority": 9, "Type": 18, "Reason": 40, "Platforms": 16,
+WIDTHS = {"ID": 14, "Title": 40, "Feature": 18, "Requirement": 16, "Priority": 9, "Type": 18, "Reason": 40, "Platforms": 16,
           "Preconditions": 30, "Steps": 50, "Expected": 40, "Test data": 28, "Automation path": 36, "Notes": 30}
 FIELD_LABEL = {f: h for h, f in COLUMNS} | {"tc_id": "ID", "fixtures": "Fixtures"}
 

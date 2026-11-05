@@ -15,6 +15,7 @@ export function CasePanel({
   editable,
   lockNote,
   requirements,
+  groups,
   onClose,
   onSaved,
 }: {
@@ -23,6 +24,7 @@ export function CasePanel({
   editable: boolean;
   lockNote?: string;
   requirements: Requirement[];
+  groups?: string[];
   onClose: () => void;
   onSaved: (c: TestCase | null, message: string) => void;
 }) {
@@ -104,6 +106,10 @@ export function CasePanel({
               {lockNote && <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">{lockNote}</p>}
               <Field label="Title">
                 <input className="input" value={draft.title} onChange={(e) => set("title", e.target.value)} autoFocus />
+              </Field>
+              <Field label="Feature group" hint="Its folder in the shared Maestro suite, e.g. Share flow. Pick one in use or type a new one.">
+                <input className="input" list="feature-groups" value={draft.group} onChange={(e) => set("group", e.target.value)} />
+                <datalist id="feature-groups">{(groups ?? []).map((g) => <option key={g} value={g} />)}</datalist>
               </Field>
               <div className="grid grid-cols-[110px_1fr] gap-3">
                 <Field label="Priority">

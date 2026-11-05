@@ -9,6 +9,14 @@ case, so the model only answers yes/no questions per case and code applies the r
 once-per-release manual check for each outside system (rule 2) and exploratory sessions for open questions (rule 6).
 Platforms are cut to the ones that have a build.
 
+A job started from test cases (job.source "testcases") keeps the team's cases as the plan instead: s3_cases
+prepares each one (type, reason, group, platforms) without changing what it tests, then s3_missing compares
+the plan with the Figma screens (and the PRD's requirements, when there is a PRD) and suggests the cases it
+misses, marked "suggested" for the reviewer.
+
+Every case gets a feature group (its folder in the shared Maestro suite); names already used in any job are
+offered so the same feature keeps one spelling.
+
 Each AI reply is cached until the plan is saved, so retrying after a failure (e.g. out of API credits) only pays
 for the parts that didn't finish. The cache is cleared on success, so Regenerate writes a fresh plan.
 """
@@ -88,6 +96,10 @@ def _uploaded_block(cases: list[dict], full: bool = False) -> str:
         line = f"- [{c['tc_id']}] {c['title']}"
         if c["requirement_ids"]:
             line += f" (requirement: {', '.join(c['requirement_ids'])})"
+        if c.get("group"):
+            line += f"\n  Feature: {c['group']}"
+        if full and c.get("priority"):
+            line += f"\n  Priority: {c['priority']}"
         if c["preconditions"]:
             line += f"\n  Preconditions: {c['preconditions'][:200]}"
         line += f"\n  Steps: {steps}\n  Expected: {c['expected'][:300]}"
@@ -112,7 +124,14 @@ def _ask(ctx: StepContext, prompt: str, user: str, schema=PlanOut):
     return out, reused
 
 
+def _groups_block() -> str:
+    names = versions.known_groups()
+    return ("Feature groups already in use: " + ", ".join(names)) if names else ""
+
+
 def _run(ctx: StepContext) -> StepResult:
+    if ctx.job.source == "testcases":
+        return _from_cases(ctx)
     job = ctx.job
     feat = job.feature_key
     reqs = _requirements(ctx.job_id)
@@ -126,6 +145,7 @@ def _run(ctx: StepContext) -> StepResult:
 
     context = "\n\n".join(x for x in [
         f"Feature key: {feat}. App: {job.app}. {_platforms(ctx)}",
+        _groups_block(),
         _screens_context(ctx.job_id),
         _answers(ctx.job_id),
         ("Test cases the QA team already wrote:\n" + _uploaded_block(uploaded)) if uploaded else "",
@@ -186,6 +206,7 @@ def _run(ctx: StepContext) -> StepResult:
         if c.from_uploaded and not src:
             ctx.warn(f"“{c.title}” refers to uploaded case {c.from_uploaded}, which doesn't exist; link removed")
         fields = versions.clean_fields(c.model_dump(exclude={"from_uploaded"}))
+        fields["group"] = fields.get("group") or versions.norm_group(job.name)
         if built:
             fields["platforms"] = [p for p in fields["platforms"] if p in built] or built
         unknown.update(r for r in fields["requirement_ids"] if r not in known)
@@ -210,6 +231,96 @@ def _run(ctx: StepContext) -> StepResult:
     ctx.log(f"Saved v{v.version_no}: {len(rows)} cases covering all {len(reqs)} requirements · "
             + ", ".join(f"{n} {t}" for t, n in by_type.items() if n), data={"version": v.version_no, "by_type": by_type})
     return StepResult("done", f"v{v.version_no}: {len(rows)} cases · {len(rows) - n_manual} automated · {n_manual} manual")
+
+
+CASES_BATCH = 10  # uploaded cases per s3_cases call
+
+
+def _from_cases(ctx: StepContext) -> StepResult:
+    """The team's uploaded cases are the plan: prepare them for automation, then suggest what they miss."""
+    job = ctx.job
+    up = versions.get_version(ctx.job_id, "uploaded")
+    uploaded = [versions.case_to_dict(c) for c in versions.cases(up.id)] if up else []
+    if not uploaded:
+        raise StepError("This job starts from test cases, but none were read. Check the uploaded file, then Retry step 1.")
+    reqs = _requirements(ctx.job_id)
+    by_id = {c["tc_id"]: c for c in uploaded}
+    context = "\n\n".join(x for x in [
+        f"Feature key: {job.feature_key}. App: {job.app}. {_platforms(ctx)}",
+        _groups_block(),
+        _screens_context(ctx.job_id),
+        ("Requirements from the PRD:\n" + "\n".join(f"- {r.req_id}: {r.title}" for r in reqs)) if reqs else "",
+    ] if x)
+    batches = [uploaded[i : i + CASES_BATCH] for i in range(0, len(uploaded), CASES_BATCH)]
+    total = len(batches) + 1
+    ctx.log(f"Preparing {len(uploaded)} uploaded case(s) in {len(batches)} part(s)" + (f", against {len(reqs)} requirements" if reqs else ""))
+    prepared: dict[str, CaseItem] = {}
+    for i, batch in enumerate(batches, start=1):
+        ctx.check_cancel()
+        ctx.progress(f"Preparing {batch[0]['tc_id']} to {batch[-1]['tc_id']}", i - 1, total)
+        out, reused = _ask(ctx, "s3_cases", f"{context}\n\nTest cases to prepare ({i} of {len(batches)}):\n{_uploaded_block(batch, full=True)}")
+        for c in out.cases:
+            if c.from_uploaded in by_id and c.from_uploaded not in prepared:
+                prepared[c.from_uploaded] = c
+        missing = [c["tc_id"] for c in batch if c["tc_id"] not in prepared]
+        ctx.log(f"Part {i} of {len(batches)}: {len(batch) - len(missing)} case(s) prepared" + (" (reused from the last run)" if reused else "")
+                + (f"; {len(missing)} kept as uploaded: {', '.join(missing[:8])}" if missing else ""))
+
+    # What the plan misses: Figma screens, and requirements with no case when there is a PRD
+    ctx.check_cancel()
+    ctx.progress("Looking for cases the plan misses", total - 1, total)
+    plan_list = "\n".join(f"- {t}: [{(prepared[t].group if t in prepared else c['group']) or '-'}] {c['title']}" for t, c in by_id.items())
+    uncovered = _uncovered(list(prepared.values()), reqs) if reqs else []
+    gap_user = (f"{context}\n\nCases already in the plan:\n{plan_list}"
+                + (f"\n\nRequirements with no case yet: {', '.join(uncovered)}" if uncovered else ""))
+    suggested, _ = _ask(ctx, "s3_missing", gap_user)
+
+    built = _built(ctx)
+    known = {r.req_id for r in reqs}
+    rows: list[tuple[str, dict, str | None]] = []
+    used_ids: list[str] = []
+
+    def fields_of(raw: dict, origin: str) -> dict:
+        f = versions.clean_fields(raw)
+        f["group"] = f.get("group") or versions.norm_group(job.name)
+        f["requirement_ids"] = [r for r in f.get("requirement_ids", []) if r in known]
+        if built:
+            f["platforms"] = [p for p in f.get("platforms", []) if p in built] or built
+        f["origin"] = origin
+        return f
+
+    for tc_id, c in by_id.items():
+        raw = prepared[tc_id].model_dump(exclude={"from_uploaded"}) if tc_id in prepared else c
+        keep = re.search(r"[A-Za-z]", tc_id) and not re.fullmatch(r"U-\d+", tc_id) and tc_id not in used_ids
+        new_id = tc_id if keep else versions.next_tc_id(job.feature_key, used_ids + list(by_id))
+        used_ids.append(new_id)
+        rows.append((new_id, fields_of(raw, "uploaded"), tc_id))
+    titles = {c["title"].strip().lower() for c in uploaded}
+    n_sug = 0
+    for c in suggested.cases:
+        if c.title.strip().lower() in titles:
+            continue
+        new_id = versions.next_tc_id(job.feature_key, used_ids + list(by_id))
+        used_ids.append(new_id)
+        f = fields_of(c.model_dump(exclude={"from_uploaded"}), "suggested")
+        f["notes"] = ("Suggested by Test Pilot. " + f.get("notes", "")).strip()
+        rows.append((new_id, f, None))
+        n_sug += 1
+
+    groups = sorted({f["group"] for _, f, _ in rows})
+    v = versions.create_version(ctx.job_id, "ai", f"From {len(uploaded)} uploaded cases" + (f", {n_sug} suggested" if n_sug else ""), rows)
+    shutil.rmtree(_cache_dir(ctx), ignore_errors=True)
+    (ctx.artifacts_dir() / f"plan_v{v.version_no}.json").write_text(json.dumps(
+        {"version": v.version_no, "cases": [{"tc_id": t, **f, "source_tc_id": s} for t, f, s in rows]}, indent=2))
+    n_manual = sum(1 for _, f, _ in rows if f.get("type") in versions.MANUAL_TYPES)
+    ctx.log(f"Saved v{v.version_no}: {len(uploaded)} uploaded case(s), {n_sug} suggested, in {len(groups)} feature group(s): {', '.join(groups)}",
+            data={"version": v.version_no, "groups": groups})
+    covered = {r for _, f, _ in rows for r in f.get("requirement_ids", [])}
+    left = [r.req_id for r in reqs if r.req_id not in covered]
+    if left:
+        ctx.warn(f"Still no case for {', '.join(left)}: add one while reviewing")
+    return StepResult("done", f"v{v.version_no}: {len(rows)} cases ({n_sug} suggested) · {len(rows) - n_manual} automated · "
+                      f"{n_manual} manual · {len(groups)} group(s)")
 
 
 def _uncovered(cases: list[CaseItem], reqs: list[Requirement]) -> list[str]:

@@ -7,8 +7,8 @@ import { TestCaseTable } from "../components/TestCaseTable";
 import { PRIORITIES, TYPE_LABEL, TYPES, isManual } from "../components/caseMeta";
 import { Empty, ErrorNote, Spinner } from "../components/ui";
 
-type Filters = { q: string; priority: string; type: string; req: string };
-const NO_FILTERS: Filters = { q: "", priority: "", type: "", req: "" };
+type Filters = { q: string; priority: string; type: string; req: string; group: string };
+const NO_FILTERS: Filters = { q: "", priority: "", type: "", req: "", group: "" };
 
 export default function JobTestCases({ job }: { job: Job }) {
   const jobId = job.id;
@@ -59,6 +59,7 @@ export default function JobTestCases({ job }: { job: Job }) {
         (!filters.type ||
           (filters.type === "auto" ? c.type.startsWith("auto_") : filters.type === "manual" ? isManual(c.type) : c.type === filters.type)) &&
         (!filters.req || c.requirement_ids.includes(filters.req)) &&
+        (!filters.group || (filters.group === "suggested" ? c.origin === "suggested" : c.group === filters.group)) &&
         (!q || `${c.tc_id} ${c.title} ${c.reason} ${c.steps.join(" ")} ${c.expected}`.toLowerCase().includes(q)),
     );
   }, [cases, filters]);
@@ -89,6 +90,7 @@ export default function JobTestCases({ job }: { job: Job }) {
       />
     );
 
+  const groups = [...new Set(cases.map((c) => c.group).filter(Boolean))].sort();
   const nAuto = cases.filter((c) => c.type.startsWith("auto_")).length;
   const nManual = cases.filter((c) => isManual(c.type)).length;
   const cov = plan.coverage;
@@ -231,6 +233,13 @@ export default function JobTestCases({ job }: { job: Job }) {
           <option value="">All requirements</option>
           {requirements.map((r) => <option key={r.req_id} value={r.req_id}>{r.req_id} · {r.title.slice(0, 40)}</option>)}
         </select>
+        {groups.length > 0 && (
+          <select className="input w-48 py-1.5" aria-label="Feature" value={filters.group} onChange={(e) => setFilters({ ...filters, group: e.target.value })}>
+            <option value="">All features</option>
+            {groups.map((g) => <option key={g} value={g}>{g} ({cases.filter((c) => c.group === g).length})</option>)}
+            {cases.some((c) => c.origin === "suggested") && <option value="suggested">Suggested by Test Pilot</option>}
+          </select>
+        )}
         {JSON.stringify(filters) !== JSON.stringify(NO_FILTERS) && (
           <button className="text-sm text-indigo-600 hover:underline" onClick={() => setFilters(NO_FILTERS)}>Clear</button>
         )}
@@ -253,6 +262,7 @@ export default function JobTestCases({ job }: { job: Job }) {
           editable={isLatest && !writing}
           lockNote={lockNote}
           requirements={requirements}
+          groups={groups}
           onClose={() => setSelected(null)}
           onSaved={(c: TestCase | null, message) => {
             setNotice({ text: lockNote && c ? `${message} in a new version` : message });

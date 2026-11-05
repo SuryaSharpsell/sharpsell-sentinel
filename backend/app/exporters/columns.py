@@ -1,6 +1,6 @@
 """Test case sheet columns, shared by the XLSX and CSV exporters.
 
-The first 11 are the build spec's fixed order. Automation path and Notes come last so a downloaded file
+The build spec's fixed order, with Feature (the case's group) after the title. Automation path and Notes come last so a downloaded file
 uploads back as a new version without losing them. Headers match parsers.testcases synonyms.
 """
 from __future__ import annotations
@@ -10,7 +10,7 @@ from typing import Any
 from app.versions import steps_text
 
 COLUMNS: list[tuple[str, str]] = [
-    ("ID", "tc_id"), ("Title", "title"), ("Requirement", "requirement_ids"), ("Priority", "priority"),
+    ("ID", "tc_id"), ("Title", "title"), ("Feature", "group"), ("Requirement", "requirement_ids"), ("Priority", "priority"),
     ("Type", "type"), ("Reason", "reason"), ("Platforms", "platforms"), ("Preconditions", "preconditions"),
     ("Steps", "steps"), ("Expected", "expected"), ("Test data", "test_data"),
     ("Automation path", "automation_path"), ("Notes", "notes"),

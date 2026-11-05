@@ -78,7 +78,7 @@ def test_lint_finds_a_runflow_file_that_does_not_exist(tmp_path):
     (tmp_path / "share").mkdir()
     flow = tmp_path / "share" / "tc_sf_014.yaml"
     flow.write_text(GOOD)
-    kw = {"tc_id": "TC-SF-014", "feature_key": "SF", "requirement_ids": ["REQ-SF-03"]}
+    kw = {"tc_id": "TC-SF-014", "feature_key": "SF", "requirement_ids": ["REQ-SF-03"], "groups": False}  # rule 10 has its own test
     assert lint.errors(lint.lint_file(flow, **kw)) == []
     flow.write_text(GOOD.replace("../subflows/", "subflows/"))
     errs = lint.errors(lint.lint_file(flow, **kw))
@@ -96,7 +96,7 @@ def test_lint_follows_subflows_it_wrote(tmp_path):
     (own / "a.yaml").write_text("appId: ${APP_ID}\n---\n- runFlow: b.yaml\n")
     (own / "b.yaml").write_text("appId: ${APP_ID}\n---\n- runFlow: a.yaml\n")
     flow = tmp_path / "share" / "tc_sf_014.yaml"
-    kw = {"tc_id": "TC-SF-014", "feature_key": "SF", "requirement_ids": ["REQ-SF-03"]}
+    kw = {"tc_id": "TC-SF-014", "feature_key": "SF", "requirement_ids": ["REQ-SF-03"], "groups": False}  # rule 10 has its own test
     flow.write_text(GOOD.replace("- runFlow: ../subflows/open_share_sheet.yaml", "- runFlow: subflows/a.yaml"))
     errs = lint.errors(lint.lint_file(flow, **kw))
     assert len(errs) == 1 and "runFlow loop: subflows/a.yaml -> subflows/b.yaml -> subflows/a.yaml" in errs[0].message
@@ -262,6 +262,7 @@ def test_step_7_blocks_missing_ids_and_labels_flows_that_keep_failing(client, sa
     add_template_case(client, job_id)
     add_template_case(client, job_id, "Offline banner shows")  # needs an ID the app lacks: no flow
     client.post(f"/api/jobs/{job_id}/testcases/approve")
+    wait_for(client, job_id)
     client.put(f"/api/jobs/{job_id}/generated/selection",
                json={"tc_ids": [c["tc_id"] for c in client.get(f"/api/jobs/{job_id}/generated").json()["candidates"]]})
     client.post(f"/api/jobs/{job_id}/steps/s6_write_flows/retry")
@@ -303,6 +304,7 @@ def test_step_7_puts_back_a_fix_that_drops_the_end_state_check(client, sample_pd
     wait_for(client, job_id)
     add_template_case(client, job_id)
     client.post(f"/api/jobs/{job_id}/testcases/approve")
+    wait_for(client, job_id)
     client.put(f"/api/jobs/{job_id}/generated/selection",
                json={"tc_ids": [c["tc_id"] for c in client.get(f"/api/jobs/{job_id}/generated").json()["candidates"]]})
     client.post(f"/api/jobs/{job_id}/steps/s6_write_flows/retry")
@@ -458,6 +460,7 @@ def test_step_7_waits_for_flow_approval(client, sample_pdf, monkeypatch):
     wait_for(client, job_id)
     add_template_case(client, job_id)
     client.post(f"/api/jobs/{job_id}/testcases/approve")
+    wait_for(client, job_id)
     client.put(f"/api/jobs/{job_id}/generated/selection",
                json={"tc_ids": [c["tc_id"] for c in client.get(f"/api/jobs/{job_id}/generated").json()["candidates"]]})
     client.post(f"/api/jobs/{job_id}/steps/s6_write_flows/retry")
@@ -488,3 +491,86 @@ def test_step_7_waits_for_flow_approval(client, sample_pdf, monkeypatch):
     gen = client.get(f"/api/jobs/{job_id}/generated").json()
     assert [f["tc_id"] for f in gen["flows"]] == [keep] and gen["flows"][0]["approved_at"]
     assert gen["flows"][0]["state"] == "passed" and not any(c["selected"] for c in gen["candidates"] if c["tc_id"] in drop)
+
+
+def test_lint_keeps_the_app_running_between_cases(tmp_path):
+    """Rule 10: a flow starts with its group's start subflow and restarts the app only when tagged fresh-app."""
+    from app.maestro import lint
+
+    (tmp_path / "subflows").mkdir()
+    (tmp_path / "subflows" / "open_share_sheet.yaml").write_text("appId: ${APP_ID}\n---\n- launchApp:\n    stopApp: true\n")
+    group = tmp_path / "share-flow"
+    (group / "subflows").mkdir(parents=True)
+    start = group / "subflows" / "start.yaml"
+    start.write_text("appId: ${APP_ID}\n---\n- launchApp:\n    stopApp: false\n- runFlow:\n    when:\n      notVisible:\n"
+                     "        id: share_step_select_recipient\n    commands:\n      - runFlow: ../../subflows/open_share_sheet.yaml\n")
+    flow = group / "tc_sf_014.yaml"
+    kw = {"tc_id": "TC-SF-014", "feature_key": "SF", "requirement_ids": ["REQ-SF-03"]}
+    good = GOOD.replace("- runFlow: ../subflows/open_share_sheet.yaml", "- runFlow: subflows/start.yaml")
+    flow.write_text(good)
+    assert lint.errors(lint.lint_file(flow, **kw)) == []
+    assert lint.errors(lint.lint_file(start, subflow=True)) == []
+
+    flow.write_text(GOOD)  # starts with the suite's subflow, which relaunches the app
+    assert [e.rule for e in lint.errors(lint.lint_file(flow, **kw))] == [10]
+    flow.write_text(good.replace("- tapOn: { id: share_recent_0 }", "- runFlow: ../subflows/open_share_sheet.yaml\n- tapOn: { id: share_recent_0 }"))
+    errs = lint.errors(lint.lint_file(flow, **kw))
+    assert [e.rule for e in errs] == [10] and "launchApp in ../subflows/open_share_sheet.yaml" in errs[0].message
+    flow.write_text(good.replace("- tapOn: { id: share_recent_0 }", "- stopApp\n- tapOn: { id: share_recent_0 }"))
+    assert [e.rule for e in lint.errors(lint.lint_file(flow, **kw))] == [10]
+    flow.write_text(GOOD.replace("REQ-SF-03]", "REQ-SF-03, fresh-app]"))  # needs a fresh start: allowed
+    assert lint.errors(lint.lint_file(flow, **kw)) == []
+
+    start.write_text("appId: ${APP_ID}\n---\n- launchApp\n")  # a start subflow that always relaunches
+    flow.write_text(good)
+    errs = lint.errors(lint.lint_file(flow, **kw))
+    assert [e.rule for e in errs] == [10] and errs[0].message.startswith("Subflow subflows/start.yaml: A start subflow begins")
+
+
+def test_shared_suite_groups_runs_and_commits(client, sample_pdf):
+    """Passed flows from every job join the suite in their feature group's folder, with suite files."""
+    import yaml as _yaml
+
+    from app.config import get_settings
+    from tests.test_runs import wait_run
+
+    job_id = make_job(client, sample_pdf)
+    wait_for(client, job_id)
+    add_template_case(client, job_id)
+    plan = client.get(f"/api/jobs/{job_id}/testcases").json()["cases"]
+    tpl = next(c for c in plan if "template" in c["title"].lower())
+    client.patch(f"/api/testcases/{tpl['id']}", json={"group": "Templates"})
+    client.post(f"/api/jobs/{job_id}/testcases/approve")
+    wait_for(client, job_id)
+    client.put(f"/api/jobs/{job_id}/generated/selection",
+               json={"tc_ids": [c["tc_id"] for c in client.get(f"/api/jobs/{job_id}/generated").json()["candidates"]]})
+    client.post(f"/api/jobs/{job_id}/steps/s6_write_flows/retry")
+    job = wait_for(client, job_id)
+    assert job["status"] == "done", [(s["key"], s["error"]) for s in job["steps"] if s["error"]]
+    flows = {f["tc_id"]: f for f in client.get(f"/api/jobs/{job_id}/generated").json()["flows"]}
+    assert flows[tpl["tc_id"]]["path"].startswith("templates/") and all(f["state"] == "passed" for f in flows.values())
+
+    suite = client.get("/api/suite").json()
+    groups = {g["slug"]: g for g in suite["groups"]}
+    assert "templates" in groups and [f["tc_id"] for f in groups["templates"]["flows"]] == [tpl["tc_id"]]
+    root = Path(suite["root"])
+    assert (root / "templates" / "subflows" / "start.yaml").exists() and (root / "subflows").is_dir()
+    cfg = _yaml.safe_load((root / "templates" / "_suite.yaml").read_text())
+    assert cfg["flows"] == ["tc_*.yaml"] and cfg["executionOrder"]["continueOnFailure"] and "sends-message" in cfg["excludeTags"]
+    top = _yaml.safe_load((root / "testpilot_suite.yaml").read_text())
+    assert sorted(top["flows"]) == sorted(f"{s}/tc_*.yaml" for s in groups)
+
+    r = client.post("/api/suite/runs", json={"platform": "web", "device_id": "chromium", "groups": ["templates"]})
+    assert r.status_code == 200, r.text
+    run = wait_run(client, r.json()["id"])
+    assert run["status"] == "passed" and run["flows"] == [groups["templates"]["flows"][0]["web_file"]]
+    assert [x["id"] for x in client.get("/api/suite/runs").json()] == [run["id"]]
+    assert client.post("/api/suite/runs", json={"platform": "web", "device_id": "chromium", "groups": ["nope"]}).status_code == 400
+    assert "suite" not in [j["id"] for j in client.get("/api/jobs").json()]
+
+    out = client.post("/api/suite/commit").json()
+    repo = get_settings().app_repo_path
+    tree = subprocess.run(["git", "-C", str(repo), "ls-tree", "-r", "--name-only", "testpilot/suite"],
+                          capture_output=True, text=True).stdout
+    assert out["branch"] == "testpilot/suite" and "Maestro/testpilot_suite.yaml" in tree
+    assert f"Maestro/{flows[tpl['tc_id']]['path']}" in tree and "Maestro/templates/_suite.yaml" in tree

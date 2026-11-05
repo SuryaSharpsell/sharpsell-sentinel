@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import generated, jobs, runs, testcases, ws
+from app.api import generated, jobs, runs, suite, testcases, ws
 from app.config import REPO_ROOT
 from app.db import get_engine
 from app.engine.pipeline import recover_interrupted_jobs
@@ -43,6 +43,7 @@ app.include_router(jobs.router)
 app.include_router(testcases.router)
 app.include_router(runs.router)
 app.include_router(generated.router)
+app.include_router(suite.router)
 app.include_router(ws.router)
 
 

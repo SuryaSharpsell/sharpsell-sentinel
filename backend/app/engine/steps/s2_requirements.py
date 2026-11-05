@@ -109,6 +109,13 @@ def _answered_gaps_context(job_id: str) -> tuple[str, set[str]]:
 
 def _run(ctx: StepContext) -> StepResult:
     prd_path = ctx.job_dir / "artifacts" / "prd.md"
+    if not prd_path.exists() and ctx.job.source == "testcases":
+        with session() as s:
+            s.exec(delete(Requirement).where(Requirement.job_id == ctx.job_id))
+            s.exec(delete(PrdGap).where(PrdGap.job_id == ctx.job_id))
+            s.commit()
+        ctx.log("No PRD: the uploaded test cases are the plan, so there are no requirements to extract")
+        return StepResult("done", "No PRD: the test cases are the plan")
     if not prd_path.exists():
         raise StepError("PRD text not found. Retry step 1 first.")
     sections = split_sections(prd_path.read_text())

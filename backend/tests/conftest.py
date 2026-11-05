@@ -124,7 +124,7 @@ def fake_llm(prompt: str, user: str) -> str:
              "source_ref": "p.2 § Templates"}], "gaps": []})
     if prompt == "s2_merge":
         return json.dumps({"requirement_groups": [], "gap_groups": [], "drop_gaps": []})
-    if prompt in ("s3_plan", "s3_classify", "s3_uploaded", "s5_ids", "s7_label"):
+    if prompt in ("s3_plan", "s3_classify", "s3_uploaded", "s3_cases", "s3_missing", "s5_ids", "s7_label"):
         from app.agents import fake
 
         return fake.respond(prompt, user)

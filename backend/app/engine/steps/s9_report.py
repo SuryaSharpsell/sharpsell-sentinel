@@ -88,9 +88,9 @@ def _run(ctx: StepContext) -> StepResult:
             if rel and (root / rel).exists():
                 files[f"{suite_dir}/{rel}"] = (root / rel).read_text()
         flow_paths[f.tc_id] = f"{suite_dir}/{f.path}"
-    if flow_paths:
-        for sub in sorted((root / slug / "subflows").glob("*.yaml")):
-            files[f"{suite_dir}/{slug}/subflows/{sub.name}"] = sub.read_text()
+    for group in sorted({Path(p).parts[1] for p in flow_paths.values()}):  # each group folder's own subflows
+        for sub in sorted((root / group / "subflows").glob("*.yaml")):
+            files[f"{suite_dir}/{group}/subflows/{sub.name}"] = sub.read_text()
     runs = latest_runs(job.id)
     if not runs:
         raise StepError("No finished run with results yet. Retry step 8, or run flows from Flows and runs, then Retry.")
@@ -155,7 +155,7 @@ def _run(ctx: StepContext) -> StepResult:
     (art / "summary.json").write_text(json.dumps(summary, indent=2))
     ctx.log("Summary written (Report tab)", data={"artifact": "summary.md"})
     if out["commit"]:
-        ctx.log(f"Committed tests/catalog/{slug}.yaml" + (f" and {len(flow_paths)} flow(s) in {suite_dir}/{slug}/" if flow_paths else "")
+        ctx.log(f"Committed tests/catalog/{slug}.yaml" + (f" and {len(flow_paths)} flow(s) in " + ", ".join(sorted({f"{suite_dir}/{Path(p).parts[1]}/" for p in flow_paths.values()})) if flow_paths else "")
                 + f" to local branch {branch} ({out['commit']}). Push it and open a PR when ready.", data=out)
     else:
         ctx.log(f"Branch {branch} already has this catalog; nothing new to commit", data=out)

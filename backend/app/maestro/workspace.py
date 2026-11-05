@@ -19,6 +19,7 @@ from app.config import Settings
 from app.maestro import lint
 
 SKIP = shutil.ignore_patterns("reports", "__pycache__", "*.html", "*.zip", ".DS_Store", "evidence*")
+RESERVED = {"web", "subflows", "tools", "reports", "scripts"}  # the suite's own folders
 AUTOMATED_FLOW_TYPES = ("auto_e2e",)  # cases that get a Maestro flow (auto_lower is unit/widget tests)
 PRIORITY_ORDER = {p: i for i, p in enumerate(versions.PRIORITIES)}
 
@@ -27,25 +28,33 @@ def feature_slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:50] or "feature"
 
 
+def group_slug(case: dict, job_name: str) -> str:
+    """The case's folder in the suite: its feature group, else the job's name. Never one of the suite's own folders."""
+    slug = feature_slug(case.get("group") or job_name)
+    return f"{slug}-flows" if slug in RESERVED else slug
+
+
 def suite_root(settings: Settings, job_id: str) -> Path:
     return settings.job_dir(job_id) / "suite"
 
 
-def sync_suite(settings: Settings, job_id: str, slug: str) -> Path:
-    """Refresh the copy from the app repo, keeping the job's own folder."""
+def sync_suite(settings: Settings, job_id: str, slugs: set[str] | str) -> Path:
+    """Refresh the copy from the app repo, keeping the job's own (group) folders."""
+    slugs = {slugs} if isinstance(slugs, str) else slugs
     src, dst = settings.maestro_dir, suite_root(settings, job_id)
     if not src.is_dir():
         raise FileNotFoundError(f"Maestro suite not found at {src}")
     dst.mkdir(parents=True, exist_ok=True)
     for item in src.iterdir():
-        if item.name == slug or item.name in ("reports", "__pycache__") or item.name.startswith("."):
+        if item.name in slugs or item.name in ("reports", "__pycache__") or item.name.startswith("."):
             continue
         target = dst / item.name
         if item.is_dir():
             shutil.copytree(item, target, ignore=SKIP, dirs_exist_ok=True)
         elif item.is_file():
             shutil.copy2(item, target)
-    (dst / slug / "subflows").mkdir(parents=True, exist_ok=True)
+    for slug in slugs:
+        (dst / slug / "subflows").mkdir(parents=True, exist_ok=True)
     return dst
 
 

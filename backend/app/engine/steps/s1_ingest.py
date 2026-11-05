@@ -34,46 +34,51 @@ def _run(ctx: StepContext) -> StepResult:
     # ---- PRD: files and Notion pages, combined into one document --------
     prds = ctx.inputs("prd")
     notion_links = [i.url for i in ctx.inputs("prd_link") if i.url]
+    (art / "prd.md").unlink(missing_ok=True)
     if not prds and not notion_links:
-        raise StepError("No PRD uploaded")
-    docs: list[tuple[str, str]] = []
-    for p in prds:
-        ctx.log(f"Reading PRD: {p.filename}")
-        try:
-            docs.append((p.filename or Path(p.path).name, prd_to_markdown(Path(p.path))))
-        except PrdParseError as e:
-            raise StepError(str(e)) from e
-    if notion_links:
-        token = ctx.settings.notion_token
-        if not token:
-            raise StepError(
-                f"No Notion token. Set {ctx.settings.notion_token_env} in .env (Notion > Settings > Connections > "
-                "Develop or manage integrations > New internal integration, read content only), share the PRD page "
-                "with it, and click Retry. Or export the page as PDF and upload it instead."
-            )
-        client = NotionClient(token)
-        for url in notion_links:
-            ctx.check_cancel()
-            try:
-                title, page_md = client.page_markdown(url, warn=ctx.warn)
-                docs.append((f"Notion: {title}", check_text(page_md, f"Notion page “{title}”")))
-            except (NotionError, PrdParseError) as e:
-                raise StepError(str(e)) from e
-            except httpx.HTTPError as e:
-                raise StepError(f"Could not reach Notion: {e}") from e
-            ctx.log(f"Read Notion page “{title}” ({len(page_md):,} characters)")
-    md = combine_documents(docs)
-    (art / "prd.md").write_text(md)
-    pages = md.count("<!-- page ")
-    sections = split_sections(md)
-    ctx.log(f"PRD read: {len(docs)} document(s), {len(sections)} section(s), {len(md):,} characters", data={"artifact": "prd.md"})
-    if len(docs) > 1:
-        summary.append(f"PRD {len(docs)} docs")
-    elif notion_links:
-        summary.append("PRD from Notion")
+        if ctx.job.source != "testcases":
+            raise StepError("No PRD uploaded")
+        ctx.log("No PRD: the uploaded test cases are the plan (add a PRD to also check them against its requirements)")
+        summary.append("no PRD")
     else:
-        summary.append(f"PRD {pages} page{'s' if pages != 1 else ''}" if pages else "PRD read")
-    ctx.check_cancel()
+        docs: list[tuple[str, str]] = []
+        for p in prds:
+            ctx.log(f"Reading PRD: {p.filename}")
+            try:
+                docs.append((p.filename or Path(p.path).name, prd_to_markdown(Path(p.path))))
+            except PrdParseError as e:
+                raise StepError(str(e)) from e
+        if notion_links:
+            token = ctx.settings.notion_token
+            if not token:
+                raise StepError(
+                    f"No Notion token. Set {ctx.settings.notion_token_env} in .env (Notion > Settings > Connections > "
+                    "Develop or manage integrations > New internal integration, read content only), share the PRD page "
+                    "with it, and click Retry. Or export the page as PDF and upload it instead."
+                )
+            client = NotionClient(token)
+            for url in notion_links:
+                ctx.check_cancel()
+                try:
+                    title, page_md = client.page_markdown(url, warn=ctx.warn)
+                    docs.append((f"Notion: {title}", check_text(page_md, f"Notion page “{title}”")))
+                except (NotionError, PrdParseError) as e:
+                    raise StepError(str(e)) from e
+                except httpx.HTTPError as e:
+                    raise StepError(f"Could not reach Notion: {e}") from e
+                ctx.log(f"Read Notion page “{title}” ({len(page_md):,} characters)")
+        md = combine_documents(docs)
+        (art / "prd.md").write_text(md)
+        pages = md.count("<!-- page ")
+        sections = split_sections(md)
+        ctx.log(f"PRD read: {len(docs)} document(s), {len(sections)} section(s), {len(md):,} characters", data={"artifact": "prd.md"})
+        if len(docs) > 1:
+            summary.append(f"PRD {len(docs)} docs")
+        elif notion_links:
+            summary.append("PRD from Notion")
+        else:
+            summary.append(f"PRD {pages} page{'s' if pages != 1 else ''}" if pages else "PRD read")
+        ctx.check_cancel()
 
     # ---- Figma -----------------------------------------------------------
     with session() as s:
@@ -124,8 +129,10 @@ def _run(ctx: StepContext) -> StepResult:
     summary.append(f"{n_frames} Figma frame{'s' if n_frames != 1 else ''}")
     ctx.check_cancel()
 
-    # ---- Test cases (optional) -------------------------------------------
+    # ---- Test cases (optional; the plan itself for a job started from test cases) ----------
     tcs = ctx.inputs("testcases")
+    if not tcs and ctx.job.source == "testcases":
+        raise StepError("This job starts from test cases: upload the test case sheet (XLSX or CSV)")
     if tcs:
         ctx.log(f"Reading test cases: {tcs[0].filename}")
         try:

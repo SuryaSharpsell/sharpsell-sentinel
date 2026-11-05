@@ -32,6 +32,7 @@ class Job(SQLModel, table=True):
     app: str  # common | standalone | both
     environment: str
     dry_run: bool = False
+    source: str = "prd"  # prd: plan written from the PRD | testcases: the uploaded test cases are the plan
     status: str = "running"
     current_step: str | None = None
     created_at: datetime = Field(default_factory=now)
@@ -140,6 +141,8 @@ class TestCase(SQLModel, table=True):
     automation_path: str = ""  # what would make a manual case automatable
     notes: str = ""  # manual: evidence to capture, device; uploaded: extra columns
     source_tc_id: str | None = None  # the uploaded case this one comes from (diff v0 vs AI)
+    feature_group: str = ""  # the feature it belongs to ("Share flow"): its folder in the shared Maestro suite
+    origin: str = ""  # uploaded | suggested (Test Pilot found it missing) | "" (written from the PRD)
 
 
 class LlmCall(SQLModel, table=True):

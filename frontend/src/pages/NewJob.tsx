@@ -23,6 +23,7 @@ export default function NewJob() {
   const [ai, setAi] = useState<AiProvider | null>(null);
   const [prd, setPrd] = useState<File[]>([]);
   const [pngs, setPngs] = useState<File[]>([]);
+  const [source, setSource] = useState<"prd" | "testcases">("prd");
   const [cases, setCases] = useState<File[]>([]);
   const [idList, setIdList] = useState<File[]>([]);
   const [apk, setApk] = useState<File[]>([]);
@@ -46,6 +47,7 @@ export default function NewJob() {
       f.append("prd_links", prdLinks);
       f.append("web_url", webUrl);
       f.append("ai_provider", ai ?? "");
+      f.append("source", source);
       prd.forEach((p) => f.append("prd", p));
       pngs.forEach((p) => f.append("figma_pngs", p));
       if (cases[0]) f.append("testcases", cases[0]);
@@ -63,7 +65,8 @@ export default function NewJob() {
   const missing: string[] = [];
   if (!name.trim()) missing.push("job name");
   if (!dryRun) {
-    if (!prd.length && !prdLinks.trim()) missing.push("PRD file or Notion link");
+    if (source === "prd" && !prd.length && !prdLinks.trim()) missing.push("PRD file or Notion link");
+    if (source === "testcases" && !cases.length) missing.push("test case sheet");
     if (!figmaLinks.trim() && !pngs.length) missing.push("Figma link or PNGs");
     if (!apk.length && !ios.length && !webUrl.trim()) missing.push("a build or web URL");
   }
@@ -147,12 +150,31 @@ export default function NewJob() {
 
       <section className="card mt-4 space-y-4 p-5">
         <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">Inputs</h2>
+        <div>
+          <label className="label">Start from</label>
+          <div className="flex flex-wrap gap-2">
+            {([["prd", "PRD + Figma", "Test Pilot writes the test cases from the PRD"],
+               ["testcases", "My test cases + Figma", "Your cases are the plan; Figma (and an optional PRD) show what they miss"]] as const).map(([k, label, hint]) => (
+              <button key={k} type="button" onClick={() => setSource(k)}
+                className={`rounded-lg border px-3 py-2 text-left text-sm ${source === k ? "border-indigo-400 bg-indigo-50" : "border-slate-200 hover:bg-slate-50"}`}>
+                <span className="block font-medium">{label}</span>
+                <span className="text-xs text-slate-500">{hint}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+        {source === "testcases" && (
+          <FilePick label="Test cases" required={!dryRun} accept=".xlsx,.xlsm,.csv"
+            hint="XLSX or CSV. Columns are matched automatically. A Feature (or Module) column groups the cases into suite folders; cases without one are grouped by the AI. You review the plan before any flow is written."
+            files={cases} onChange={setCases} />
+        )}
         <FilePick
           label="PRD documents"
-          required={!dryRun && !prdLinks.trim()}
+          required={source === "prd" && !dryRun && !prdLinks.trim()}
           accept=".pdf,.docx,.md,.txt"
           multiple
-          hint="PDF, DOCX or Markdown. Add as many as the feature needs (PRD, addendum, rules sheet); they are read as one PRD. Text PDFs only, not scans."
+          hint={(source === "testcases" ? "With a PRD, Test Pilot also checks your cases against its requirements and suggests the missing ones. " : "")
+            + "PDF, DOCX or Markdown. Add as many as the feature needs (PRD, addendum, rules sheet); they are read as one PRD. Text PDFs only, not scans."}
           files={prd}
           onChange={setPrd}
         />
@@ -191,7 +213,9 @@ export default function NewJob() {
           />
         </div>
         <FilePick label="Figma PNG exports" accept=".png,.jpg,.jpeg" multiple hint="Use instead of a link if there's no Figma token. File names become screen names." files={pngs} onChange={setPngs} />
-        <FilePick label="Existing test cases" accept=".xlsx,.xlsm,.csv" hint="XLSX or CSV. Columns are matched automatically." files={cases} onChange={setCases} />
+        {source === "prd" && (
+          <FilePick label="Existing test cases" accept=".xlsx,.xlsm,.csv" hint="XLSX or CSV. Columns are matched automatically." files={cases} onChange={setCases} />
+        )}
         <FilePick label="Semantics ID list (optional)" accept=".csv,.json,.txt" hint="When the app code isn't on this Mac: CSV with semantics_id,screen,element (template on the Flows tab > Element IDs > Format). Flows use only these IDs." files={idList} onChange={setIdList} />
       </section>
 

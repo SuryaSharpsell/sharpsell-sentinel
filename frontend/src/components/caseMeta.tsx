@@ -25,6 +25,7 @@ export const PLATFORM_LABEL: Record<string, string> = { android: "Android", ios:
 export const FIELD_LABEL: Record<string, string> = {
   tc_id: "ID",
   title: "Title",
+  group: "Feature",
   requirement_ids: "Requirement",
   priority: "Priority",
   type: "Type",
@@ -82,6 +83,7 @@ export function fieldText(c: TestCase | null, f: string): string {
 export const EMPTY_CASE: CaseFields = {
   tc_id: "",
   title: "",
+  group: "",
   requirement_ids: [],
   priority: "P2",
   type: "auto_e2e",

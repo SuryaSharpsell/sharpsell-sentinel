@@ -9,6 +9,10 @@
 7. No accounts or OTPs in the flow: they come from env (LOGIN_EMAIL, LOGIN_OTP) via the login subflow.
 8. A flow that taps a send control carries the `sends-message` or `can-send` tag, so it stays out of default runs.
 9. Every `id:` is one of the app's semantics IDs (its code, or the uploaded ID list). Test Pilot never makes one up.
+10. The app is not restarted for every case: a flow starts with its group's start subflow (subflows/start.yaml), which
+    keeps the running app (`launchApp: stopApp: false`) and relaunches only when the app isn't on the group's entry
+    screen. Nothing else in the flow (or a subflow it always runs) restarts or clears the app, unless the case is
+    tagged `fresh-app` because it really needs a fresh start.
 Plus: YAML parses, and `maestro check-syntax` accepts it when the CLI is installed.
 And every runFlow file exists, no runFlow chain loops back, and the feature's own subflows pass their rules.
 Subflows (no test case) get rules 1, 3, 4, 7 and 9 only.
@@ -34,6 +38,9 @@ NESTED = ("commands",)
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+")
 SEND_ID = re.compile(r"(^|_)send(_|$)|_send_button|send_now", re.I)
 SEND_TAGS = {"sends-message", "can-send"}
+FRESH_TAG = "fresh-app"
+START = "start.yaml"
+RELAUNCH = ("launchApp", "stopApp", "killApp", "clearState", "clearKeychain")
 
 
 @dataclass
@@ -201,6 +208,79 @@ def check_syntax(path: Path, maestro: str | None) -> Issue | None:
                  int(m.group(1)) if m else None)
 
 
+def _body(text: str) -> list:
+    try:
+        body = yaml.safe_load(_split(text)[1]) or []
+    except yaml.YAMLError:
+        return []
+    return body if isinstance(body, list) else []
+
+
+def _relaunches(name: str, arg) -> bool:
+    """launchApp restarts the app unless stopApp: false (and clearState isn't set); the others always do."""
+    if name != "launchApp":
+        return name in RELAUNCH
+    return not (isinstance(arg, dict) and arg.get("stopApp") is False and not arg.get("clearState"))
+
+
+def relaunch_issues(path: Path, text: str, tags: list[str]) -> list[Issue]:
+    """Rule 10 for a case flow: it starts with the group's start subflow, and nothing it always runs restarts the app.
+    Commands inside a runFlow with `when:` are conditional and may relaunch (that's how start.yaml recovers)."""
+    if FRESH_TAG in tags:
+        return []
+    body = _body(text)
+    first = body[0] if body else None
+    target = first.get("runFlow") if isinstance(first, dict) else None
+    target = target.get("file") if isinstance(target, dict) else target
+    if not (isinstance(target, str) and Path(target).name == START):
+        return [Issue(10, "error", "Start the flow with its group's start subflow (- runFlow: subflows/start.yaml), so the "
+                      "app keeps running between cases; tag the case fresh-app only if it needs a fresh start")]
+    found: list[str] = []
+
+    def walk(cmds, where: Path, seen: set[Path]) -> None:
+        for c in cmds:
+            if isinstance(c, str):
+                c = {c: None}
+            if not isinstance(c, dict):
+                continue
+            for name, arg in c.items():
+                if _relaunches(name, arg) and where != path.parent / "subflows" / START:
+                    found.append(f"{name} in {os.path.relpath(where, path.parent) if where != path else 'the flow'}")
+                if name == "runFlow" and not (isinstance(arg, dict) and arg.get("when")):
+                    if isinstance(arg, dict) and isinstance(arg.get("commands"), list):
+                        walk(arg["commands"], where, seen)
+                    file = arg if isinstance(arg, str) else arg.get("file") if isinstance(arg, dict) else None
+                    if file and "${" not in str(file):
+                        q = ((where.parent if where.suffix else where) / str(file)).resolve()
+                        if q.is_file() and q not in seen and q.name != START:
+                            walk(_body(q.read_text(errors="replace")), q, seen | {q})
+                elif name in ("retry", "repeat") and isinstance(arg, dict) and isinstance(arg.get("commands"), list):
+                    walk(arg["commands"], where, seen)
+
+    walk(body[1:], path, {path.resolve()})
+    if found:
+        return [Issue(10, "error", f"This restarts the app ({'; '.join(found[:3])}): every case would relaunch it. Leave "
+                      "getting to the start screen to subflows/start.yaml, or tag the case fresh-app if it needs a fresh start")]
+    return []
+
+
+def start_issues(text: str) -> list[Issue]:
+    """Rule 10 for a group's start subflow: it keeps the running app and relaunches only inside a `when:`."""
+    body = _body(text)
+    first = body[0] if body else None
+    name, arg = (next(iter(first.items())) if isinstance(first, dict) and first else (first, None))
+    if name != "launchApp" or _relaunches(name, arg):
+        return [Issue(10, "error", "A start subflow begins with `- launchApp: {stopApp: false}` (keep the running app), then "
+                      "relaunches only inside `- runFlow: {when: {notVisible: <entry screen id>}, commands: [...]}`")]
+    for c in body[1:]:
+        if isinstance(c, dict):
+            for n, a in c.items():
+                if _relaunches(n, a):
+                    return [Issue(10, "error", f"{n} outside a `when:` restarts the app every time; put it inside a "
+                                  "runFlow with `when: notVisible:` the entry screen")]
+    return []
+
+
 def selector_ids(text: str) -> list[str]:
     """The semantics IDs a flow selects or checks (id: selectors), in order, once each."""
     _, body_txt = _split(text)
@@ -276,7 +356,8 @@ def subflow_issues(path: Path, text: str | None = None, known_ids=None) -> list[
             seen.add(q)
             sub = q.read_text(errors="replace")
             if own in q.parents:
-                for e in errors(lint_text(sub, file_name=q.name, subflow=True, known_ids=known_ids)):
+                for e in errors(lint_text(sub, file_name=q.name, subflow=True, known_ids=known_ids)) + (
+                        start_issues(sub) if q.name == START else []):
                     issues.append(Issue(e.rule, "error", f"Subflow {rel(q)}: {e.message}"))
             visit(q, sub, chain + [q])
 
@@ -284,9 +365,18 @@ def subflow_issues(path: Path, text: str | None = None, known_ids=None) -> list[
     return issues
 
 
-def lint_file(path: Path, *, maestro: str | None = None, **kw) -> list[Issue]:
+def lint_file(path: Path, *, maestro: str | None = None, groups: bool = True, **kw) -> list[Issue]:
+    """groups: apply rule 10 (flows in a group folder with a start subflow)."""
     text = path.read_text(errors="replace")
     issues = lint_text(text, file_name=path.name, **kw) + subflow_issues(path, text, kw.get("known_ids"))
+    if groups and not any(i.rule == 0 for i in issues):
+        if kw.get("subflow"):
+            if path.name == START:
+                issues += start_issues(text)
+        else:
+            head = yaml.safe_load(_split(text)[0] or "{}") or {}
+            tags = [str(t) for t in head.get("tags") or []] if isinstance(head, dict) else []
+            issues += relaunch_issues(path, text, tags)
     if not any(i.level == "error" and i.rule == 0 for i in issues):
         syntax = check_syntax(path, maestro)
         if syntax:

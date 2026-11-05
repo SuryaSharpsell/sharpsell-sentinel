@@ -23,7 +23,7 @@ PLATFORMS = ("android", "ios", "web")
 
 # Fields a user can edit and the diff compares, in display order.
 FIELDS = (
-    "title", "requirement_ids", "priority", "type", "reason", "platforms", "preconditions",
+    "title", "group", "requirement_ids", "priority", "type", "reason", "platforms", "preconditions",
     "steps", "expected", "test_data", "fixtures", "automation_path", "notes",
 )
 LIST_FIELDS = ("requirement_ids", "platforms", "steps")
@@ -44,6 +44,12 @@ def norm_priority(v: Any) -> str:
     words = {"CRITICAL": "P0", "BLOCKER": "P0", "HIGHEST": "P0", "HIGH": "P1", "MAJOR": "P1",
              "MEDIUM": "P2", "NORMAL": "P2", "LOW": "P3", "MINOR": "P3", "LOWEST": "P3"}
     return words.get(s, "")
+
+
+def norm_group(v: Any) -> str:
+    """ "share flow " / "SHARE FLOW" -> "Share flow": one spelling per feature across jobs."""
+    s = re.sub(r"\s+", " ", str(v or "")).strip()[:60]
+    return s[:1].upper() + s[1:] if s else ""
 
 
 def norm_type(v: Any) -> str:
@@ -105,6 +111,8 @@ def clean_fields(raw: dict[str, Any]) -> dict[str, Any]:
             out[k] = norm_priority(v)
         elif k == "type":
             out[k] = norm_type(v)
+        elif k == "group":
+            out[k] = norm_group(v)
         else:
             out[k] = str(v if v is not None else "").strip()
     return out
@@ -118,6 +126,7 @@ def case_to_dict(tc: TestCase) -> dict[str, Any]:
         "preconditions": tc.preconditions, "steps": json.loads(tc.steps_json or "[]"),
         "expected": tc.expected, "test_data": tc.test_data, "fixtures": tc.fixtures,
         "automation_path": tc.automation_path, "notes": tc.notes, "source_tc_id": tc.source_tc_id,
+        "group": tc.feature_group, "origin": tc.origin,
     }
 
 
@@ -129,6 +138,8 @@ def _apply(tc: TestCase, fields: dict[str, Any]) -> None:
             tc.platforms_json = json.dumps(v)
         elif k == "steps":
             tc.steps_json = json.dumps(v)
+        elif k == "group":
+            tc.feature_group = v
         else:
             setattr(tc, k, v)
 
@@ -217,6 +228,13 @@ def coverage(job_id: str, case_dicts: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------ writing
+def known_groups() -> list[str]:
+    """Feature group names used by any job's cases, so the same feature keeps one spelling."""
+    with session() as s:
+        names = s.exec(select(TestCase.feature_group).where(TestCase.feature_group != "").distinct()).all()
+    return sorted({n for n in names if n}, key=str.lower)
+
+
 def next_version_no(job_id: str) -> int:
     vs = versions(job_id)
     return max([v.version_no for v in vs], default=0) + 1
@@ -459,7 +477,7 @@ def diff(job_id: str, a: TestcaseVersion, b: TestcaseVersion) -> dict[str, Any]:
 # ------------------------------------------------------------------ spreadsheet rows
 # parsers.testcases standard column -> case field
 SHEET_FIELDS = {
-    "title": "title", "requirement": "requirement_ids", "priority": "priority", "type": "type", "reason": "reason",
+    "title": "title", "group": "group", "requirement": "requirement_ids", "priority": "priority", "type": "type", "reason": "reason",
     "platforms": "platforms", "preconditions": "preconditions", "steps": "steps", "expected": "expected",
     "test_data": "test_data", "automation_path": "automation_path", "notes": "notes",
 }

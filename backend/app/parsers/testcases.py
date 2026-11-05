@@ -10,14 +10,15 @@ from typing import Callable
 
 # Standard columns (the XLSX export uses the same headers, so a downloaded file uploads back cleanly)
 STANDARD = [
-    "id", "title", "requirement", "priority", "type", "reason", "platforms", "preconditions",
+    "id", "title", "group", "requirement", "priority", "type", "reason", "platforms", "preconditions",
     "steps", "expected", "test_data", "automation_path", "notes",
 ]
 
 SYNONYMS: dict[str, list[str]] = {
     "id": ["id", "tc id", "test case id", "testcase id", "tc no", "tc #", "case id", "s no", "sl no", "test id"],
     "title": ["title", "test case", "test case title", "testcase", "scenario", "test scenario", "summary", "name", "description", "test case description"],
-    "requirement": ["requirement", "req", "req id", "requirement id", "user story", "story", "feature", "module", "jira"],
+    "group": ["group", "feature", "feature group", "feature name", "module", "area", "component", "epic", "section", "screen group"],
+    "requirement": ["requirement", "req", "req id", "requirement id", "user story", "story", "jira"],
     "priority": ["priority", "severity", "p"],
     "type": ["type", "test type", "category", "automation", "manual/automation"],
     "reason": ["reason", "rationale", "type reason", "disposition reason"],

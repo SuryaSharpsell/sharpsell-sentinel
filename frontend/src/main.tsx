@@ -5,6 +5,7 @@ import { BrowserRouter, Link, Route, Routes } from "react-router-dom";
 import Home from "./pages/Home";
 import NewJob from "./pages/NewJob";
 import JobPage from "./pages/JobPage";
+import SuitePage from "./pages/Suite";
 import "./index.css";
 
 const qc = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: true } } });
@@ -23,7 +24,11 @@ function Shell() {
             Test Pilot
             <span className="text-sm font-normal text-slate-400">Sharpsell</span>
           </Link>
-          <span className="text-xs text-slate-400">v0.4 · M1–M5</span>
+          <nav className="flex items-center gap-5 text-sm">
+            <Link to="/" className="text-slate-600 hover:text-indigo-600">Jobs</Link>
+            <Link to="/suite" className="text-slate-600 hover:text-indigo-600">Test suite</Link>
+            <span className="text-xs text-slate-400">v0.4 · M1–M5</span>
+          </nav>
         </div>
       </header>
       <main className="mx-auto max-w-7xl px-6 py-8">
@@ -31,6 +36,7 @@ function Shell() {
           <Route path="/" element={<Home />} />
           <Route path="/new" element={<NewJob />} />
           <Route path="/jobs/:id" element={<JobPage />} />
+          <Route path="/suite" element={<SuitePage />} />
         </Routes>
       </main>
     </div>

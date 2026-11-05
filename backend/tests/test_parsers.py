@@ -83,7 +83,7 @@ def test_testcases_xlsx(tmp_path):
     wb.save(p)
     parsed = parse_testcases(p)
     assert parsed.rows == [{
-        "id": "TC-1", "title": "Login works", "requirement": "Auth", "priority": "", "type": "",
+        "id": "TC-1", "title": "Login works", "group": "Auth", "requirement": "", "priority": "", "type": "",
         "preconditions": "", "steps": "Enter OTP", "expected": "Home opens", "test_data": "",
         "platforms": "", "notes": "", "reason": "", "automation_path": "",
     }]

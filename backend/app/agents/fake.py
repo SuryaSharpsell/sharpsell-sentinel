@@ -22,6 +22,12 @@ def respond(prompt: str, user: str) -> str:
         return json.dumps(_classify(user))
     if prompt == "s3_uploaded":
         return json.dumps(_uploaded(user))
+    if prompt == "s3_cases":
+        return json.dumps(_cases_as_plan(user))
+    if prompt == "s3_missing":
+        return json.dumps({"cases": [{**_case("Empty recipient list shows the empty state", [], 0),
+                                      "group": "Share flow", "notes": "Missing: Figma shows an empty state no case checks"}],
+                           "dropped_uploaded": []})
     if prompt == "testcase_columns":
         return json.dumps({"mapping": {}})
     if prompt == "s5_ids":
@@ -104,6 +110,16 @@ def _uploaded(user: str) -> dict:
     return {"cases": [_case(t, [], i, u) for i, (u, t) in enumerate(_uploaded_in(part))], "dropped_uploaded": []}
 
 
+def _cases_as_plan(user: str) -> dict:
+    """Test-case jobs: every uploaded case comes back with its group (its Feature column, else "Share flow")."""
+    part = user.split("Test cases to prepare:")[-1]
+    out = []
+    for i, m in enumerate(re.finditer(r"^- \[([^\]]+)\] (.+?)(?: \(requirement:.*)?$\n(?:  Feature: (.+)$)?", part, re.M)):
+        out.append({**_case(m.group(2), [], i, m.group(1)), "type": "auto_e2e" if i % 3 else "manual_assisted",
+                    "automation_path": "" if i % 3 else "Needs a seeded account", "group": m.group(3) or "Share flow"})
+    return {"cases": out, "dropped_uploaded": []}
+
+
 def _classify(user: str) -> dict:
     """Review pass: webhooks/delivery -> outside system, consent -> backend rule, one exploratory per open question."""
     cases = []
@@ -152,11 +168,17 @@ def agent(prompt: str, user: str, call_tool) -> str:
         reqs = re.search(r"Requirements: ([^·\n]*)", user).group(1).strip()
         ids = re.findall(r"-> id: ([a-z0-9_]+)", user) or ["placeholder_id"]
         call_tool("read_file", {"path": "README.md"})
+        start = rel.rsplit("/", 1)[0] + "/subflows/start.yaml"
+        if "has no start subflow yet" in user:
+            call_tool("write_file", {"path": start, "content": (
+                "# Start of the group's cases (placeholder from the offline fake AI)\nappId: ${APP_ID}\n---\n"
+                f"- launchApp:\n    stopApp: false\n- runFlow:\n    when:\n      notVisible:\n        id: {ids[0]}\n"
+                "    commands:\n      - launchApp\n")})
         tags = "".join(f"  - {t}\n" for t in [key, tc.group(1), *[r.strip() for r in reqs.split(",") if r.strip()]])
         marker = "# FAKE_FAIL\n" if flaky(tc.group(2)) else ""
         flow = (f"# What it checks: {tc.group(2)} (placeholder flow from the offline fake AI)\n{marker}"
                 f"appId: ${{APP_ID}}\nname: \"{tc.group(1)}: {tc.group(2)[:60]}\"\ntags:\n{tags}---\n"
-                f"- launchApp\n- tapOn:\n    id: {ids[0]}\n- extendedWaitUntil:\n    visible:\n      id: {ids[-1]}\n"
+                f"- runFlow: subflows/start.yaml\n- tapOn:\n    id: {ids[0]}\n- extendedWaitUntil:\n    visible:\n      id: {ids[-1]}\n"
                 f"    timeout: 10000\n- assertVisible:\n    id: {ids[-1]}\n")
         call_tool("write_file", {"path": rel, "content": flow})
         return call_tool("lint_flow", {"path": rel}).splitlines()[0] + f": wrote {rel}"

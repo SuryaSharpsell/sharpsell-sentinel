@@ -108,7 +108,7 @@ def _steps_out(job_id: str) -> list[dict]:
 def _job_out(job: Job, with_details: bool = False) -> dict:
     d = {
         "id": job.id, "name": job.name, "feature_key": job.feature_key, "app": job.app,
-        "environment": job.environment, "dry_run": job.dry_run, "status": job.status,
+        "environment": job.environment, "dry_run": job.dry_run, "status": job.status, "source": job.source,
         "current_step": job.current_step,
         "current_step_label": BY_KEY[job.current_step].label if job.current_step in BY_KEY else None,
         "created_at": job.created_at.isoformat(), "updated_at": job.updated_at.isoformat(),
@@ -218,6 +218,7 @@ async def create_job(
     prd_links: str = Form(""),
     web_url: str = Form(""),
     ai_provider: str = Form(""),
+    source: str = Form("prd"),
     prd: list[UploadFile] = File(default_factory=list),
     figma_pngs: list[UploadFile] = File(default_factory=list),
     testcases: UploadFile | None = File(None),
@@ -245,8 +246,12 @@ async def create_job(
     web_url = web_url.strip()
     if web_url and not re.match(r"^https?://", web_url):
         raise HTTPException(400, "Web URL must start with http:// or https://")
+    if source not in ("prd", "testcases"):
+        raise HTTPException(400, "Start from must be prd or testcases")
     if not dry_run:
-        if not prds and not notion_links:
+        if source == "testcases" and not (testcases and testcases.filename):
+            raise HTTPException(400, "Upload the test case sheet (XLSX or CSV): this job starts from test cases")
+        if source == "prd" and not prds and not notion_links:
             raise HTTPException(400, "Upload the PRD or add a Notion link")
         if not links and not pngs:
             raise HTTPException(400, "Add a Figma link or upload Figma PNG exports")
@@ -271,7 +276,7 @@ async def create_job(
     if ai_provider and ai_provider not in AI_CHOICES:
         raise HTTPException(400, "AI must be claude or local")
     job = Job(name=name, feature_key=feature_key, app=app, environment=environment, dry_run=dry_run,
-              ai_provider=ai_provider or None)
+              ai_provider=ai_provider or None, source=source)
     inputs: list[Input] = []
     try:
         for p in prds:
@@ -314,7 +319,7 @@ def list_jobs():
     from app import versions
 
     with session() as s:
-        jobs = s.exec(select(Job).order_by(Job.created_at.desc())).all()
+        jobs = s.exec(select(Job).where(Job.id != "suite").order_by(Job.created_at.desc())).all()  # "suite": Suite page runs
         rows = s.exec(select(RunResult.flow_name, RunResult.status, Run.job_id, Run.id)
                       .join(Run, RunResult.run_id == Run.id).order_by(Run.id)).all()
     latest: dict[str, dict[str, str]] = {}  # job -> test case -> its newest result on any platform

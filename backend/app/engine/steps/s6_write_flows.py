@@ -22,7 +22,7 @@ from app.events import bus
 from app.engine.steps.s5_ids import id_set, missing_for
 from app.maestro import lint
 from app.maestro.runner import maestro_bin
-from app.maestro.workspace import (feature_slug, file_tools, flow_cases, flow_file, selected_tc_ids, sync_suite,
+from app.maestro.workspace import (feature_slug, group_slug, file_tools, flow_cases, flow_file, selected_tc_ids, sync_suite,
                                    web_wrapper)
 
 MAX_TURNS = 30
@@ -87,18 +87,18 @@ def lint_case_file(root, rel: str, c: dict, feature_key: str, known_ids=None) ->
 
 def _run(ctx: StepContext) -> StepResult:
     job = ctx.job
-    slug = feature_slug(job.name)
-    try:
-        root = sync_suite(ctx.settings, job.id, slug)
-    except FileNotFoundError as e:
-        raise StepError(f"{e}. Fix app_repo_path / [maestro] suite_dir in config.toml, then Retry.") from e
     by_id = {c["tc_id"]: c for c in flow_cases(job.id)}
     chosen = [by_id[t] for t in selected_tc_ids(ctx.settings, job.id)]
     if not chosen:
         return StepResult("done", "No auto_e2e cases picked for flows")
+    slugs = {group_slug(c, job.name) for c in chosen}
+    try:
+        root = sync_suite(ctx.settings, job.id, slugs | {feature_slug(job.name)})
+    except FileNotFoundError as e:
+        raise StepError(f"{e}. Fix app_repo_path / [maestro] suite_dir in config.toml, then Retry.") from e
     web_url = next((i.url for i in ctx.inputs("web_url") if i.url), None)
     maestro = maestro_bin()
-    ctx.log(f"Writing flows for {len(chosen)} case(s) in {slug}/ of the draft suite"
+    ctx.log(f"Writing flows for {len(chosen)} case(s) in {', '.join(sorted(s + '/' for s in slugs))} of the draft suite"
             + ("" if maestro else " (Maestro CLI not found, so only Test Pilot's own lint checks them)"))
 
     known = id_set(job.id, ctx.settings)
@@ -108,6 +108,7 @@ def _run(ctx: StepContext) -> StepResult:
     written_now, blocked, no_ids = 0, [], []
     for n, c in enumerate(chosen, start=1):
         ctx.check_cancel()
+        slug = group_slug(c, job.name)
         rel = flow_file(slug, c["tc_id"])
         f = flow_for(job.id, c["tc_id"]) or Flow(job_id=job.id, tc_id=c["tc_id"], path=rel)
         if c["tc_id"] in missing:  # never written with an ID the app doesn't have
@@ -126,11 +127,18 @@ def _run(ctx: StepContext) -> StepResult:
             if not stale:
                 continue  # written and still passes lint (with the app's IDs): waits for approval or step 7
             ctx.log(f"{c['tc_id']}: rewriting: {stale[0].message[:160]}")
+        if f.path != rel:  # the case moved to another feature group: write it there
+            for old_rel in (f.path, f.web_path):
+                if old_rel:
+                    (root / old_rel).unlink(missing_ok=True)
         f = save_flow(f, path=rel, state="drafting", last_error=None, blocked_reason=None, approved_at=None)
         ctx.progress(f"Writing {c['tc_id']}: {c['title'][:60]}", n - 1, len(chosen))
-        user = (f"Feature key: {job.feature_key}. Feature folder in the suite: {slug}/\n"
+        start = f"{slug}/subflows/start.yaml"
+        user = (f"Feature key: {job.feature_key}. Feature group: {c.get('group') or job.name}. Its folder in the suite: {slug}/\n"
                 f"Write the flow at: {rel}\n"
-                "Env available to flows: APP_ID (always), LOGIN_EMAIL and LOGIN_OTP (used by the login subflows).\n\n"
+                + (f"The group's start subflow {start} exists: read it and start your flow with it.\n" if (root / start).exists()
+                   else f"The group has no start subflow yet: write {start} first (see 'The app keeps running between cases').\n")
+                + "Env available to flows: APP_ID (always), LOGIN_EMAIL and LOGIN_OTP (used by the login subflows).\n\n"
                 f"Test case:\n{case_block(c)}\n\nElements and their semantics IDs:\n{elements_block(job.id, c['tc_id'])}"
                 + app_ids_block(known))
         written: list[str] = []

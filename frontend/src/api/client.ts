@@ -132,9 +132,11 @@ export interface TestCase {
   automation_path: string;
   notes: string;
   source_tc_id: string | null;
+  group: string; // feature group: its folder in the shared Maestro suite
+  origin: "uploaded" | "suggested" | "";
 }
 
-export type CaseFields = Omit<TestCase, "id" | "version_id" | "source_tc_id">;
+export type CaseFields = Omit<TestCase, "id" | "version_id" | "source_tc_id" | "origin">;
 
 export interface PlanVersion {
   id: number;
@@ -185,6 +187,37 @@ export interface PlanDiff {
 }
 
 export type Platform = "ios" | "android" | "web";
+
+/** The shared Test Pilot suite: passed flows from every job, grouped by feature. */
+export interface SuiteFlow {
+  tc_id: string;
+  title: string;
+  priority: string;
+  platforms: string[];
+  file: string;
+  web_file: string | null;
+  name: string;
+  tags: string[];
+  fresh_app: boolean;
+  sends: boolean;
+  job_id: string;
+  job_name: string;
+  verified_at: string;
+}
+export interface SuiteGroup {
+  slug: string;
+  name: string;
+  flows: SuiteFlow[];
+  jobs: string[];
+}
+export interface Suite {
+  built_at: string;
+  groups: SuiteGroup[];
+  job_id: string;
+  branch: string;
+  root: string;
+  maestro_suite: string;
+}
 
 export interface Device {
   id: string;
@@ -434,6 +467,12 @@ export const api = {
     return request<UploadResult>(`/api/jobs/${id}/testcases/upload`, { method: "POST", body: form });
   },
   devices: () => request<Device[]>("/api/devices"),
+  suite: () => request<Suite>("/api/suite"),
+  rebuildSuite: () => request<Suite>("/api/suite/rebuild", { method: "POST" }),
+  suiteRuns: () => request<Run[]>("/api/suite/runs"),
+  runSuite: (body: { platform: Platform; device_id: string; groups: string[]; include_sends: boolean; headless?: boolean }) =>
+    request<Run>("/api/suite/runs", json("POST", body)),
+  commitSuite: () => request<{ branch: string; commit: string; new_commit: boolean; files: number }>("/api/suite/commit", { method: "POST" }),
   bootDevice: (platform: Platform, id: string) => request<{ message: string }>("/api/devices/boot", json("POST", { platform, id })),
   flows: (id: string) => request<{ suite: string; exists: boolean; flows: Flow[]; job_flows: JobFlow[] }>(`/api/jobs/${id}/flows`),
   flowYaml: (file: string) => request<{ file: string; yaml: string }>(`/api/flows/${file}`),

@@ -52,6 +52,7 @@ CaseType = Literal["auto_e2e", "auto_lower", "auto_stubbed", "manual_assisted", 
 
 class CaseItem(BaseModel):
     title: str = Field(min_length=3, max_length=200)
+    group: str = ""  # the feature it belongs to, e.g. "Share flow"
     requirement_ids: list[str] = Field(default_factory=list)
     priority: Literal["P0", "P1", "P2", "P3"]
     type: CaseType

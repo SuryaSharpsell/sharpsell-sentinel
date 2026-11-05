@@ -94,7 +94,7 @@ const ICON_STYLE: Record<string, string> = {
   skipped: "text-slate-400",
 };
 
-function LiveRun({ jobId, run, events, jobFlows, jobRunning }: { jobId: string; run: Run; events: JobEvent[]; jobFlows: JobFlow[]; jobRunning: boolean }) {
+export function LiveRun({ jobId, run, events, jobFlows, jobRunning }: { jobId: string; run: Run; events: JobEvent[]; jobFlows: JobFlow[]; jobRunning: boolean }) {
   const tree = useMemo(() => buildTree(run, events), [run, events]);
   const [open, setOpen] = useState<string | null>(null);
   const cancel = useMutation({ mutationFn: () => api.cancelRun(run.id) });
@@ -428,7 +428,7 @@ function DeviceScreen({ platform, deviceId, live }: { platform: Platform; device
 }
 
 // ---------------------------------------------------------------- results
-function RunList({ runs, onShow, shownId }: { runs: Run[]; onShow: (id: number) => void; shownId?: number }) {
+export function RunList({ runs, onShow, shownId }: { runs: Run[]; onShow: (id: number) => void; shownId?: number }) {
   const [open, setOpen] = useState<number | null>(null);
   if (!runs.length) return null;
   return (

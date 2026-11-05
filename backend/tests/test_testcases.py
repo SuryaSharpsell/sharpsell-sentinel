@@ -77,7 +77,7 @@ def test_prompt_includes_rubric_and_context(client, sample_pdf, sample_csv):
 
     text, version = load_prompt("s3_plan")
     assert "(time-boxed)" in text and "Cost check" in text and "{{" not in text
-    assert version == "s3_plan@2+rubric@1"
+    assert version == "s3_plan@3+rubric@1"
     job_id = start_job(client, sample_pdf, sample_csv)
     wait_for(client, job_id)
     u = seen["user"]
@@ -262,8 +262,8 @@ def test_export_xlsx_four_sheets_and_csv_bom(client, sample_pdf):
     wb = openpyxl.load_workbook(io.BytesIO(r.content))
     assert wb.sheetnames == ["Test cases", "Requirements", "Manual list", "Changes"]
     head = [c.value for c in wb["Test cases"][1]]
-    assert head[:11] == ["ID", "Title", "Requirement", "Priority", "Type", "Reason", "Platforms", "Preconditions", "Steps", "Expected", "Test data"]
-    assert wb["Test cases"].max_row == 5 and wb["Test cases"]["I2"].value.startswith("1. ")
+    assert head[:12] == ["ID", "Title", "Feature", "Requirement", "Priority", "Type", "Reason", "Platforms", "Preconditions", "Steps", "Expected", "Test data"]
+    assert wb["Test cases"].max_row == 5 and wb["Test cases"]["J2"].value.startswith("1. ")
     reqs = list(wb["Requirements"].iter_rows(min_row=2, values_only=True))
     assert reqs[0][0] == "REQ-CW-01" and "TC-CW-001" in reqs[0][5]
     manual = list(wb["Manual list"].iter_rows(min_row=2, values_only=True))
@@ -273,7 +273,7 @@ def test_export_xlsx_four_sheets_and_csv_bom(client, sample_pdf):
     r = client.get(f"/api/jobs/{job_id}/testcases/export", params={"format": "csv"})
     assert r.content.startswith(b"\xef\xbb\xbf")
     rows = list(csv.reader(io.StringIO(r.content.decode("utf-8-sig"))))
-    assert rows[0][:3] == ["ID", "Title", "Requirement"] and len(rows) == 5
+    assert rows[0][:4] == ["ID", "Title", "Feature", "Requirement"] and len(rows) == 5
     assert client.get(f"/api/jobs/{job_id}/testcases/export", params={"format": "pdf"}).status_code == 400
 
 
@@ -288,9 +288,9 @@ def test_xlsx_round_trip_becomes_new_version_with_exact_diff(client, sample_pdf)
     # Edit in "Excel": change a priority, delete a row, add a row without an ID
     wb = openpyxl.load_workbook(io.BytesIO(xlsx))
     ws = wb["Test cases"]
-    ws["D2"] = "P3"
+    ws["E2"] = "P3"  # Priority
     ws.delete_rows(3)
-    ws.append(["", "Recent recipients first", "REQ-CW-01", "P2", "auto_e2e", "Rule 5", "android, ios", "", "1. Open share\n2. Look at list", "Recent first", ""])
+    ws.append(["", "Recent recipients first", "", "REQ-CW-01", "P2", "auto_e2e", "Rule 5", "android, ios", "", "1. Open share\n2. Look at list", "Recent first", ""])
     buf = io.BytesIO()
     wb.save(buf)
     r = client.post(f"/api/jobs/{job_id}/testcases/upload",
@@ -464,3 +464,37 @@ def test_local_review_pass_applies_the_rubric(client, monkeypatch):
     explore = [c for c in out if c.title.startswith("Explore:")]
     assert len(explore) == 1 and explore[0].type == "manual_exploratory" and explore[0].requirement_ids[0].startswith("REQ-A-")
     assert "When does consent reset?" in explore[0].notes
+
+
+def test_job_from_test_cases_keeps_them_groups_them_and_suggests_missing(client, tmp_path):
+    from tests.test_runs import FIGMA
+
+    sheet = tmp_path / "cases.csv"
+    sheet.write_text("ID,Title,Module,Steps,Expected,Priority\n"
+                     "CW-12,Share a poster to a recent recipient,share flow,Open share > Pick recent,Confirm Recipient opens,P0\n"
+                     "CW-13,Open a conversation,Conversation screen,Open chats > Tap a chat,Messages show,\n"
+                     "14,Search recipients,,Open share > Type a name,Matches show,P2\n")
+    data = {"name": "Commwiz QA cases", "feature_key": "CW", "app": "standalone", "environment": "uat",
+            "figma_links": FIGMA, "web_url": "https://dev.example.com", "source": "testcases"}
+    r = client.post("/api/jobs", data=data)
+    assert r.status_code == 400 and "test case sheet" in r.json()["detail"]
+    r = client.post("/api/jobs", data=data, files={"testcases": ("cases.csv", sheet.open("rb"), "text/csv")})
+    assert r.status_code == 200, r.text
+    job_id = r.json()["id"]
+    job = wait_for(client, job_id)
+    steps = {s["key"]: s for s in job["steps"]}
+    assert job["status"] != "failed", [(k, v["error"]) for k, v in steps.items() if v["error"]]
+    assert job["source"] == "testcases" and steps["s2_requirements"]["summary"] == "No PRD: the test cases are the plan"
+    assert job["status"] == "waiting" and steps["s4_review"]["status"] == "waiting"
+    plan = client.get(f"/api/jobs/{job_id}/testcases").json()["cases"]
+    by = {c["tc_id"]: c for c in plan}
+    # the team's IDs, titles and Feature column are kept; "share flow" gets one spelling
+    assert by["CW-12"]["title"] == "Share a poster to a recent recipient" and by["CW-12"]["group"] == "Share flow"
+    assert by["CW-13"]["group"] == "Conversation screen" and by["CW-12"]["origin"] == "uploaded"
+    row14 = next(c for c in plan if c["source_tc_id"] == "U-014")
+    assert row14["tc_id"].startswith("TC-CW-") and row14["group"] == "Share flow"  # no Feature: grouped by the AI
+    sug = [c for c in plan if c["origin"] == "suggested"]
+    assert len(sug) == 1 and sug[0]["notes"].startswith("Suggested by Test Pilot. Missing:") and sug[0]["group"] == "Share flow"
+    # the group can be edited before approving
+    r = client.patch(f"/api/testcases/{by['CW-13']['id']}", json={"group": "conversation  screens"})
+    assert r.status_code == 200 and r.json()["group"] == "Conversation screens"

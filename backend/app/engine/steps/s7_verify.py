@@ -31,7 +31,7 @@ from app.engine.steps.s5_ids import id_set, missing_for
 from app.engine.steps.s6_write_flows import case_block, lint_case_file, save_flow
 from app.maestro import devices, lint
 from app.maestro.runner import PLATFORM_LABEL, app_id_for, build_for, maestro_bin, runs
-from app.maestro.workspace import compact_hierarchy, feature_slug, file_tools, flow_cases, selected_tc_ids, suite_root
+from app.maestro.workspace import compact_hierarchy, file_tools, flow_cases, selected_tc_ids, suite_root
 
 ORDER = ("ios", "android", "web")
 
@@ -273,7 +273,6 @@ async def verify_platform(ctx: StepContext, root: Path, slug: str, f: Flow, c: d
 
 async def run(ctx: StepContext) -> StepResult:
     job = ctx.job
-    slug = feature_slug(job.name)
     root = suite_root(ctx.settings, job.id)
     if not maestro_bin():
         raise StepError("Maestro CLI not found. Install it (curl -Ls https://get.maestro.mobile.dev | bash), then Retry.")
@@ -309,7 +308,7 @@ async def run(ctx: StepContext) -> StepResult:
             p = dev["platform"]
             if p not in c["platforms"] or (p == "web" and not f.web_path):
                 continue
-            results[p] = await verify_platform(ctx, root, slug, f, c, dev, first)
+            results[p] = await verify_platform(ctx, root, Path(f.path).parts[0], f, c, dev, first)
             with session() as s:
                 f = s.get(Flow, f.id)
             f = save_flow(f, platform_results_json=json.dumps(results))
