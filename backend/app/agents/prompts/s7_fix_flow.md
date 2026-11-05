@@ -10,4 +10,6 @@ Decide which kind of failure this is:
 - The QA account lacks the data the case needs (no recent recipients, no opted-out contact, no posters): give_up with `test_data`.
 - The device, network, login or Maestro itself failed (driver died, page did not load, OTP rejected): give_up with `environment`.
 
+Use only the app's semantics IDs (lint_flow rejects any other): never invent or rename an ID. If the element the case needs has none, give_up with `missing_id`.
+
 Rules: keep the flow conventions (select by id:, no fixed waits, extendedWaitUntil with timeout, end with an assertion, no accounts in the flow, name and tags unchanged). Don't weaken the test to make it pass: never delete the assertions that check the case's expected result. Don't repeat a fix that already failed in the history.

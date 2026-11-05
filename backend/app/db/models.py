@@ -226,4 +226,5 @@ class Flow(SQLModel, table=True):
     blocked_reason: str | None = None  # missing_id | app_bug | test_data | environment | lint
     lint_json: str = "[]"
     platform_results_json: str = "{}"  # platform -> {status, passes, tries, run_id, error}
+    approved_at: datetime | None = None  # a person approved the YAML; step 7 runs only approved flows
     updated_at: datetime = Field(default_factory=now)

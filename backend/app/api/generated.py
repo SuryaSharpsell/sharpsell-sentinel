@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import PlainTextResponse
 from sqlmodel import select
 
@@ -13,8 +13,9 @@ from app import versions
 from app.api.jobs import _get_job
 from app.config import get_settings
 from app.db import session
-from app.db.models import Flow, IdContract, Job, JobStep, Run
+from app.db.models import Flow, IdContract, Input, Job, JobStep, Run, now
 from app.engine.pipeline import pipeline
+from app.maestro import semantics
 from app.maestro.workspace import flow_cases, save_selection, selected_tc_ids, suite_root
 
 router = APIRouter(prefix="/api")
@@ -41,7 +42,43 @@ def id_contract(job_id: str):
         "missing": sum(not r.exists_in_code for r in rows),
         "unused": sum(r.exists_in_code and not r.used_in_code for r in rows),
         "has_patch": (_artifacts(job_id) / "ids" / "proposed_ids.patch").exists(),
+        "sources": _id_sources(job_id),
     }
+
+
+def _id_sources(job_id: str) -> dict:
+    from app.engine.steps.s5_ids import app_ids, uploaded_ids
+
+    with session() as s:
+        up = s.exec(select(Input).where(Input.job_id == job_id, Input.kind == "semantics_ids").order_by(Input.id.desc())).first()
+    ids = app_ids(job_id)
+    return {"repo_found": get_settings().app_repo_path.is_dir(), "total": len(ids),
+            "code": sum(i.file != semantics.UPLOADED for i in ids), "uploaded": len(uploaded_ids(job_id)),
+            "uploaded_file": up.filename if up else None}
+
+
+@router.post("/jobs/{job_id}/semantics-ids")
+async def upload_id_list(job_id: str, file: UploadFile = File(...)):
+    """The app's semantics IDs as a file, for when the app code isn't on this Mac. Replaces an earlier upload."""
+    from app.api.jobs import _checked_id_list
+
+    _get_job(job_id)
+    inp = await _checked_id_list(job_id, file)
+    with session() as s:
+        for old in s.exec(select(Input).where(Input.job_id == job_id, Input.kind == "semantics_ids")).all():
+            if old.path != inp.path:
+                Path(old.path).unlink(missing_ok=True)
+            s.delete(old)
+        s.commit()
+        s.add(inp)
+        s.commit()
+    return {"ok": True, **_id_sources(job_id)}
+
+
+@router.get("/semantics-ids/template")
+def id_list_template():
+    return PlainTextResponse(semantics.ID_LIST_TEMPLATE, media_type="text/csv", headers={
+        "Content-Disposition": 'attachment; filename="semantics-ids-template.csv"'})
 
 
 @router.get("/jobs/{job_id}/ids/patch")
@@ -72,14 +109,31 @@ def set_code_path(job_id: str, body: dict):
     return {"ok": True, "code_path": value}
 
 
-def flow_out(f: Flow, case: dict | None = None) -> dict:
+def flow_out(f: Flow, case: dict | None = None, ids: dict | None = None) -> dict:
     return {
         "id": f.id, "tc_id": f.tc_id, "title": case["title"] if case else "", "priority": case["priority"] if case else "",
         "platforms": case["platforms"] if case else [], "path": f.path, "web_path": f.web_path, "state": f.state,
         "attempts": f.attempts, "last_error": f.last_error, "blocked_reason": f.blocked_reason,
         "platform_results": json.loads(f.platform_results_json or "{}"),
         "lint": json.loads(f.lint_json or "[]"), "updated_at": f.updated_at.isoformat(),
+        "approved_at": f.approved_at.isoformat() if f.approved_at else None,
+        "ids": ids,
     }
+
+
+def _case_ids(job_id: str) -> dict[str, dict]:
+    """Case ID -> the element IDs step 5 listed for it: the ones the app has, and the ones it lacks."""
+    with session() as s:
+        rows = s.exec(select(IdContract).where(IdContract.job_id == job_id)).all()
+    out: dict[str, dict] = {}
+    for r in rows:
+        for t in json.loads(r.tc_ids_json):
+            d = out.setdefault(t, {"ok": [], "missing": []})
+            if r.exists_in_code:
+                d["ok"].append(r.semantics_id)
+            else:
+                d["missing"].append({"screen": r.screen, "element": r.element, "suggested": r.semantics_id})
+    return out
 
 
 @router.get("/jobs/{job_id}/generated")
@@ -92,11 +146,16 @@ def generated(job_id: str):
         flows = {f.tc_id: f for f in s.exec(select(Flow).where(Flow.job_id == job_id)).all()}
     by_id = {c["tc_id"]: c for c in cases}
     metrics_p = _artifacts(job_id) / "pilot_metrics.json"
+    ids = _case_ids(job_id)
+    with session() as ss:
+        s7 = ss.exec(select(JobStep).where(JobStep.job_id == job_id, JobStep.step_key == "s7_verify")).first()
     return {
         "candidates": [{"tc_id": c["tc_id"], "title": c["title"], "priority": c["priority"], "platforms": c["platforms"],
-                        "selected": c["tc_id"] in chosen, "state": flows[c["tc_id"]].state if c["tc_id"] in flows else None}
+                        "selected": c["tc_id"] in chosen, "state": flows[c["tc_id"]].state if c["tc_id"] in flows else None,
+                        "ids": ids.get(c["tc_id"])}
                        for c in cases],
-        "flows": [flow_out(f, by_id.get(f.tc_id)) for f in flows.values() if f.tc_id in chosen],
+        "review": {"required": st.flows_review, "waiting": bool(s7 and s7.status == "waiting")},
+        "flows": [flow_out(f, by_id.get(f.tc_id), ids.get(f.tc_id)) for f in flows.values() if f.tc_id in chosen],
         "defaults": {"priorities": st.flows_priorities, "max_cases": st.flows_max_cases, "tries": st.flows_tries,
                      "passes": st.flows_passes},
         "custom_selection": (_artifacts(job_id) / "flow_selection.json").exists(),
@@ -124,6 +183,38 @@ async def set_selection(job_id: str, body: dict):
     return {"tc_ids": keep, "started": started}
 
 
+@router.post("/jobs/{job_id}/generated/approve")
+async def approve_flows(job_id: str, body: dict):
+    """Approve the YAML of these cases' flows; written flows left out are dropped from the pick. Resumes step 7."""
+    _get_job(job_id)
+    if pipeline.is_running(job_id):
+        raise HTTPException(409, "The job is running. Wait for it or cancel it first.")
+    want = {str(t) for t in body.get("tc_ids") or []}
+    st = get_settings()
+    root = suite_root(st, job_id)
+    chosen = selected_tc_ids(st, job_id, latest_ok=True)
+    with session() as s:
+        flows = {f.tc_id: f for f in s.exec(select(Flow).where(Flow.job_id == job_id)).all()}
+        reviewable = {t for t, f in flows.items() if t in chosen and f.state != "drafting"
+                      and not (f.state == "blocked" and f.blocked_reason in ("lint", "missing_id")) and (root / f.path).exists()}
+        if not want & reviewable:
+            raise HTTPException(400, "Pick at least one written flow to approve")
+        for t in want & reviewable:
+            if flows[t].approved_at is None:
+                flows[t].approved_at = now()
+                s.add(flows[t])
+        s.commit()
+    dropped = sorted(reviewable - want)
+    if dropped:
+        save_selection(st, job_id, [t for t in chosen if t not in dropped])
+    with session() as s:
+        s7 = s.exec(select(JobStep).where(JobStep.job_id == job_id, JobStep.step_key == "s7_verify")).first()
+    resumed = bool(s7 and s7.status == "waiting")
+    if resumed:
+        pipeline.start(job_id, from_step="s7_verify")
+    return {"approved": sorted(want & reviewable), "dropped": dropped, "resumed": resumed}
+
+
 @router.get("/generated-flows/{flow_id}")
 def generated_flow(flow_id: int):
     with session() as s:
@@ -136,7 +227,7 @@ def generated_flow(flow_id: int):
     read = lambda rel: (root / rel).read_text() if rel and (root / rel).exists() else None  # noqa: E731
     mine = [r for r in all_runs if {f.path, f.web_path} & set(json.loads(r.flows_json or "[]"))][:30]
     return {
-        **flow_out(f, case), "yaml": read(f.path), "web_yaml": read(f.web_path),
+        **flow_out(f, case, _case_ids(f.job_id).get(f.tc_id)), "yaml": read(f.path), "web_yaml": read(f.web_path),
         "runs": [{"id": r.id, "platform": r.platform, "status": r.status, "source": r.source, "error": (r.error or "")[:300],
                   "started_at": r.started_at.isoformat() if r.started_at else None} for r in mine],
     }

@@ -27,6 +27,7 @@ from app.agents.schemas import BLOCK_CAUSES, FailureLabel
 from app.db import session
 from app.db.models import Flow, IdContract, Run, RunResult
 from app.engine.context import StepContext, StepError, StepResult
+from app.engine.steps.s5_ids import id_set, missing_for
 from app.engine.steps.s6_write_flows import case_block, lint_case_file, save_flow
 from app.maestro import devices, lint
 from app.maestro.runner import PLATFORM_LABEL, app_id_for, build_for, maestro_bin, runs
@@ -177,7 +178,7 @@ def _fix(ctx: StepContext, root: Path, slug: str, f: Flow, c: dict, platform: st
         gave_up.update(cause=cause, reason=a["reason"])
         return "Noted. Stop here and reply with one line."
 
-    tools = file_tools(root, slug, maestro_bin(), c, ctx.job.feature_key, writable={f.path})
+    tools = file_tools(root, slug, maestro_bin(), c, ctx.job.feature_key, writable={f.path}, known_ids=id_set(ctx.job_id, ctx.settings))
     tools.append(Tool("give_up", "Stop fixing: the flow can't pass for a reason outside the flow.",
                       {"cause": {"type": "string", "enum": list(BLOCK_CAUSES)},
                        "reason": {"type": "string", "description": "One sentence a QA lead can act on"}}, give_up))
@@ -207,7 +208,8 @@ async def verify_platform(ctx: StepContext, root: Path, slug: str, f: Flow, c: d
     in_code = _ids_in_code(job.id)
     required = {i for i in end_checks((root / f.path).read_text()) if i in in_code}  # what a fix must keep checking
     # a broken subflow (another case's fix may have rewritten it) fails every run the same way: don't spend runs on it
-    errs = lint.errors(lint_case_file(root, f.path, c, job.feature_key))
+    known = id_set(job.id, ctx.settings)
+    errs = lint.errors(lint_case_file(root, f.path, c, job.feature_key, known))
     if errs:
         return {"status": "blocked", "cause": "lint", "reason": f"Fails lint before any run: {errs[0].message}",
                 "tries": 0, "run_id": None, "runs": []}
@@ -253,7 +255,7 @@ async def verify_platform(ctx: StepContext, root: Path, slug: str, f: Flow, c: d
         if gave:
             return checked_block({"status": "blocked", "cause": gave[0], "reason": gave[1], "tries": tries,
                                   "run_id": run.id, "runs": run_ids}, job.id, err)
-        errs = lint.errors(lint_case_file(root, f.path, c, job.feature_key))
+        errs = lint.errors(lint_case_file(root, f.path, c, job.feature_key, known))
         if errs:
             return {"status": "blocked", "cause": "lint", "reason": f"The fix broke a flow convention: {errs[0].message}",
                     "tries": tries, "run_id": run.id, "runs": run_ids}
@@ -280,8 +282,14 @@ async def run(ctx: StepContext) -> StepResult:
     with session() as s:
         flows = [f for f in s.exec(select(Flow).where(Flow.job_id == job.id).order_by(Flow.id)).all()
                  if f.tc_id in chosen and f.tc_id in by_id]
+    no_ids = missing_for(job.id)
     todo = [f for f in flows if f.state != "passed" and not (f.state == "blocked" and f.blocked_reason == "lint")
-            and (root / f.path).exists()]
+            and f.tc_id not in no_ids and (root / f.path).exists()]
+    unapproved = [f for f in todo if f.approved_at is None]
+    if unapproved and ctx.settings.flows_review:
+        ctx.log(f"Waiting for you: review {len(unapproved)} flow(s) on the Flows tab and click Approve flows"
+                + (f" ({len(todo) - len(unapproved)} already approved)" if len(todo) > len(unapproved) else ""))
+        return StepResult("waiting", f"Review {len(unapproved)} flow(s) and click Approve flows")
     if not flows:
         return StepResult("done", "No flows to verify")
     devs = await targets(ctx)

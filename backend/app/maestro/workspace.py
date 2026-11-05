@@ -117,7 +117,7 @@ def _safe(root: Path, rel: str) -> Path:
 
 
 def file_tools(root: Path, slug: str, maestro: str | None, case: dict | None, feature_key: str,
-               writable: set[str] | None = None, written: list[str] | None = None) -> list[Tool]:
+               writable: set[str] | None = None, written: list[str] | None = None, known_ids=None) -> list[Tool]:
     """list_files, read_file, write_file (only <slug>/**/*.yaml, or just `writable`), lint_flow."""
 
     def list_files(a: dict) -> str:
@@ -153,7 +153,7 @@ def file_tools(root: Path, slug: str, maestro: str | None, case: dict | None, fe
         if not p.is_file():
             raise ToolError(f"No file {rel}")
         is_sub = "/subflows/" in rel or case is None
-        issues = lint.lint_file(p, maestro=maestro, subflow=is_sub,
+        issues = lint.lint_file(p, maestro=maestro, subflow=is_sub, known_ids=known_ids,
                                 **({} if is_sub else {"tc_id": case["tc_id"], "feature_key": feature_key,
                                                       "requirement_ids": case["requirement_ids"]}))
         errs = lint.errors(issues)

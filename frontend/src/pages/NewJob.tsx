@@ -24,6 +24,7 @@ export default function NewJob() {
   const [prd, setPrd] = useState<File[]>([]);
   const [pngs, setPngs] = useState<File[]>([]);
   const [cases, setCases] = useState<File[]>([]);
+  const [idList, setIdList] = useState<File[]>([]);
   const [apk, setApk] = useState<File[]>([]);
   const [ios, setIos] = useState<File[]>([]);
 
@@ -48,6 +49,7 @@ export default function NewJob() {
       prd.forEach((p) => f.append("prd", p));
       pngs.forEach((p) => f.append("figma_pngs", p));
       if (cases[0]) f.append("testcases", cases[0]);
+      if (idList[0]) f.append("semantics_ids", idList[0]);
       if (apk[0]) f.append("apk", apk[0]);
       if (ios[0]) f.append("ios_app", ios[0]);
       return api.createJob(f);
@@ -190,6 +192,7 @@ export default function NewJob() {
         </div>
         <FilePick label="Figma PNG exports" accept=".png,.jpg,.jpeg" multiple hint="Use instead of a link if there's no Figma token. File names become screen names." files={pngs} onChange={setPngs} />
         <FilePick label="Existing test cases" accept=".xlsx,.xlsm,.csv" hint="XLSX or CSV. Columns are matched automatically." files={cases} onChange={setCases} />
+        <FilePick label="Semantics ID list (optional)" accept=".csv,.json,.txt" hint="When the app code isn't on this Mac: CSV with semantics_id,screen,element (template on the Flows tab > Element IDs > Format). Flows use only these IDs." files={idList} onChange={setIdList} />
       </section>
 
       <section className="card mt-4 space-y-4 p-5">

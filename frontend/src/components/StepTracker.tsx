@@ -41,7 +41,7 @@ export function StepTracker({
   events: JobEvent[];
   onRetry: (step: string) => void;
   retrying: boolean;
-  onReview?: () => void;
+  onReview?: (tab: "cases" | "flows") => void;
 }) {
   const progress: Record<string, { done: number; total: number; message: string }> = {};
   for (const e of events) {
@@ -113,8 +113,13 @@ export function StepTracker({
               </button>
             )}
             {s.status === "waiting" && s.key === "s4_review" && onReview && (
-              <button className="btn-primary mt-1.5 px-2.5 py-1 text-xs" onClick={onReview}>
+              <button className="btn-primary mt-1.5 px-2.5 py-1 text-xs" onClick={() => onReview("cases")}>
                 Review test cases →
+              </button>
+            )}
+            {s.status === "waiting" && s.key === "s7_verify" && onReview && (
+              <button className="btn-primary mt-1.5 px-2.5 py-1 text-xs" onClick={() => onReview("flows")}>
+                Review flows →
               </button>
             )}
             {s.status === "done" && !job.running && ["s1_ingest", "s2_requirements", "s3_plan"].includes(s.key) && (

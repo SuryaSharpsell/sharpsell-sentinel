@@ -190,6 +190,100 @@ def find(ids: list[SemanticsId], value: str) -> SemanticsId | None:
     return next((i for i in ids if not i.pattern and i.id == value), None) or next((i for i in ids if i.matches(value)), None)
 
 
+# ---------------------------------------------------------------- an uploaded ID list
+# For when the app code isn't on this Mac. One ID per row; a {name} part marks a pattern (repeated rows).
+#   CSV:  semantics_id,screen,element      (header required; screen and element are optional)
+#         commwiz_share_recipient_continue,Confirm Recipient,Continue button
+#         commwiz_share_recent_recipient_{index},Select Recipient,Recent recipient row
+#   JSON: ["commwiz_share_close", ...]  or  [{"semantics_id": "...", "screen": "...", "element": "..."}]
+#   TXT:  one ID per line (# starts a comment)
+ID_SHAPE = re.compile(r"^[A-Za-z][A-Za-z0-9_.\-]*(\{[A-Za-z_]+\}[A-Za-z0-9_.\-]*)*$")
+UPLOADED = "uploaded ID list"
+
+
+class IdListError(ValueError):
+    pass
+
+
+def parse_id_list(text: str, filename: str) -> list[SemanticsId]:
+    """The uploaded list as SemanticsIds (file = "uploaded ID list", counted as used). Raises IdListError."""
+    import csv
+    import io
+    import json
+
+    rows: list[tuple[str, str]] = []  # (id, doc)
+    ext = Path(filename).suffix.lower()
+    if ext == ".json":
+        try:
+            data = json.loads(text)
+        except ValueError as e:
+            raise IdListError(f"{filename} is not valid JSON: {e}") from e
+        if isinstance(data, dict):
+            data = data.get("ids") or data.get("semantics_ids") or []
+        if not isinstance(data, list):
+            raise IdListError("JSON must be a list of IDs, or of objects with semantics_id")
+        for d in data:
+            if isinstance(d, str):
+                rows.append((d, ""))
+            elif isinstance(d, dict):
+                rows.append((str(d.get("semantics_id") or d.get("id") or ""),
+                             " · ".join(str(d[k]) for k in ("screen", "element") if d.get(k))))
+    elif ext == ".csv":
+        reader = csv.DictReader(io.StringIO(text.lstrip("\ufeff")))
+        cols = {c.strip().lower(): c for c in reader.fieldnames or []}
+        key = cols.get("semantics_id") or cols.get("id")
+        if not key:
+            raise IdListError("The CSV needs a header row with a semantics_id column (screen and element are optional)")
+        for r in reader:
+            rows.append(((r.get(key) or "").strip(),
+                         " · ".join((r.get(cols[k]) or "").strip() for k in ("screen", "element") if k in cols and r.get(cols[k]))))
+    else:
+        for line in text.splitlines():
+            line = line.split("#", 1)[0].strip()
+            if line:
+                rows.append((line, ""))
+    out: dict[str, SemanticsId] = {}
+    bad = []
+    for n, (sid, doc) in enumerate(rows, start=1):
+        sid = sid.strip()
+        if not sid:
+            continue
+        if not ID_SHAPE.match(sid):
+            bad.append(sid)
+            continue
+        out.setdefault(sid, SemanticsId(sid, "", UPLOADED, n, pattern="{" in sid, used=True, doc=doc[:200]))
+    if bad:
+        raise IdListError(f"These don't look like semantics IDs: {', '.join(bad[:5])}"
+                          + (f" and {len(bad) - 5} more" if len(bad) > 5 else ""))
+    if not out:
+        raise IdListError(f"No IDs found in {filename}")
+    return list(out.values())
+
+
+ID_LIST_TEMPLATE = (
+    "semantics_id,screen,element\n"
+    "commwiz_share_recipient_continue,Confirm Recipient,Continue button\n"
+    "commwiz_share_recent_recipient_{index},Select Recipient,Recent recipient row (one per index)\n"
+)
+
+
+class IdSet:
+    """The IDs a flow may use. Flows may fill a pattern with a value (`_0`) or a variable (`_${RECENT_INDEX || 0}`)."""
+
+    def __init__(self, ids: list[SemanticsId]):
+        self.ids = ids
+        self.names = sorted({i.id for i in ids})
+
+    def __contains__(self, value: str) -> bool:
+        if "${" in value:
+            rx = re.compile("^" + re.sub(r"\\\$\\\{.*?\\\}", ".+", re.escape(value)) + "$")
+            return any(rx.match(re.sub(r"\{[A-Za-z_]+\}", "0", i.id)) for i in self.ids)
+        return find(self.ids, value) is not None
+
+    def closest(self, value: str, n: int = 3) -> list[str]:
+        return difflib.get_close_matches(value, self.names, n=n, cutoff=0.5)
+
+
 def constant_name(semantics_id: str, prefix: str) -> str:
     rest = semantics_id[len(prefix) + 1:] if prefix and semantics_id.startswith(prefix + "_") else semantics_id
     parts = [p for p in re.split(r"[^A-Za-z0-9]+", rest) if p]

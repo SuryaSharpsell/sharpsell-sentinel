@@ -8,9 +8,10 @@
 6. Platform differences use `runFlow` + `when: platform:`; no per-platform copies (`*_ios.yaml`).
 7. No accounts or OTPs in the flow: they come from env (LOGIN_EMAIL, LOGIN_OTP) via the login subflow.
 8. A flow that taps a send control carries the `sends-message` or `can-send` tag, so it stays out of default runs.
+9. Every `id:` is one of the app's semantics IDs (its code, or the uploaded ID list). Test Pilot never makes one up.
 Plus: YAML parses, and `maestro check-syntax` accepts it when the CLI is installed.
 And every runFlow file exists, no runFlow chain loops back, and the feature's own subflows pass their rules.
-Subflows (no test case) get rules 1, 3, 4 and 7 only.
+Subflows (no test case) get rules 1, 3, 4, 7 and 9 only.
 """
 from __future__ import annotations
 
@@ -87,7 +88,8 @@ def _line_of(text: str, needle: str) -> int | None:
 
 
 def lint_text(text: str, *, file_name: str = "flow.yaml", tc_id: str | None = None, feature_key: str = "",
-              requirement_ids: list[str] | None = None, subflow: bool = False) -> list[Issue]:
+              requirement_ids: list[str] | None = None, subflow: bool = False, known_ids=None) -> list[Issue]:
+    """known_ids: a semantics.IdSet of the app's IDs; None skips rule 9 (no ID list yet)."""
     issues: list[Issue] = []
     head_txt, body_txt = _split(text)
     try:
@@ -124,6 +126,7 @@ def lint_text(text: str, *, file_name: str = "flow.yaml", tc_id: str | None = No
 
     flat: list[tuple[str, object]] = []
     _walk(body, flat)
+    unknown: list[str] = []
     for name, arg in flat:
         if name in SELECTOR_CMDS or name == "scrollUntilVisible" or name == "extendedWaitUntil":
             sel = arg
@@ -132,6 +135,15 @@ def lint_text(text: str, *, file_name: str = "flow.yaml", tc_id: str | None = No
             if name == "extendedWaitUntil" and isinstance(arg, dict):
                 sel = arg.get("visible", arg.get("notVisible"))
             kind = _selector_kind(sel)
+            if kind == "id" and known_ids is not None:
+                sid = str(sel["id"])
+                if sid not in known_ids and sid not in unknown:
+                    unknown.append(sid)
+                    near = known_ids.closest(sid)
+                    issues.append(Issue(9, "error", f"id {sid} is not one of the app's semantics IDs. Use only IDs the app "
+                                        "has" + (f" (closest: {', '.join(near)})" if near else "") + "; never make one up. "
+                                        "If the element has no ID, the case can't be automated until the app team adds one.",
+                                        _line_of(text, sid)))
             if kind == "text":
                 shown = sel if isinstance(sel, str) else sel.get("text")
                 if name in COPY_CHECKS:
@@ -205,7 +217,7 @@ def _runflow_targets(text: str) -> list[str]:
     return out
 
 
-def subflow_issues(path: Path, text: str | None = None) -> list[Issue]:
+def subflow_issues(path: Path, text: str | None = None, known_ids=None) -> list[Issue]:
     """runFlow files, followed down. Each must exist (paths are relative to the calling file's folder), none may
     lead back to a file already on the way (Maestro only says "Parsing Failed" when it runs), and the subflows in
     this feature's folder, which Test Pilot writes, must pass the subflow rules."""
@@ -241,7 +253,7 @@ def subflow_issues(path: Path, text: str | None = None) -> list[Issue]:
             seen.add(q)
             sub = q.read_text(errors="replace")
             if own in q.parents:
-                for e in errors(lint_text(sub, file_name=q.name, subflow=True)):
+                for e in errors(lint_text(sub, file_name=q.name, subflow=True, known_ids=known_ids)):
                     issues.append(Issue(e.rule, "error", f"Subflow {rel(q)}: {e.message}"))
             visit(q, sub, chain + [q])
 
@@ -251,7 +263,7 @@ def subflow_issues(path: Path, text: str | None = None) -> list[Issue]:
 
 def lint_file(path: Path, *, maestro: str | None = None, **kw) -> list[Issue]:
     text = path.read_text(errors="replace")
-    issues = lint_text(text, file_name=path.name, **kw) + subflow_issues(path, text)
+    issues = lint_text(text, file_name=path.name, **kw) + subflow_issues(path, text, kw.get("known_ids"))
     if not any(i.level == "error" and i.rule == 0 for i in issues):
         syntax = check_syntax(path, maestro)
         if syntax:

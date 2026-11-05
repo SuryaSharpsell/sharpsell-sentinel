@@ -206,6 +206,21 @@ export interface IdElement {
   proposed_constant: string | null;
 }
 
+/** Where the app's semantics IDs come from: its code (when the app repo is on this Mac) and an uploaded list. */
+export interface IdSources {
+  repo_found: boolean;
+  total: number;
+  code: number;
+  uploaded: number;
+  uploaded_file: string | null;
+}
+
+/** Step 5's elements for one case: IDs the app has, and elements it has no ID for. */
+export interface CaseIds {
+  ok: string[];
+  missing: { screen: string; element: string; suggested: string }[];
+}
+
 export interface IdContract {
   code_path: string;
   code_path_from: "job" | "config";
@@ -213,6 +228,7 @@ export interface IdContract {
   missing: number;
   unused: number;
   has_patch: boolean;
+  sources: IdSources;
 }
 
 export type GenState = "drafting" | "ready" | "running" | "fixing" | "passed" | "blocked";
@@ -248,6 +264,8 @@ export interface GenFlow {
   platform_results: Partial<Record<Platform, PlatformResult>>;
   lint: LintIssue[];
   updated_at: string;
+  approved_at: string | null;
+  ids: CaseIds | null;
 }
 
 export interface GenFlowDetail extends GenFlow {
@@ -257,7 +275,8 @@ export interface GenFlowDetail extends GenFlow {
 }
 
 export interface Generated {
-  candidates: { tc_id: string; title: string; priority: string; platforms: string[]; selected: boolean; state: GenState | null }[];
+  candidates: { tc_id: string; title: string; priority: string; platforms: string[]; selected: boolean; state: GenState | null; ids: CaseIds | null }[];
+  review: { required: boolean; waiting: boolean };
   flows: GenFlow[];
   defaults: { priorities: string[]; max_cases: number; tries: number; passes: number };
   custom_selection: boolean;
@@ -438,6 +457,14 @@ export const api = {
   setJobAi: (id: string, provider: AiProvider | null) => request<JobAi>(`/api/jobs/${id}/ai`, json("PATCH", { provider })),
   ids: (id: string) => request<IdContract>(`/api/jobs/${id}/ids`),
   idPatchUrl: (id: string) => `/api/jobs/${id}/ids/patch`,
+  idTemplateUrl: "/api/semantics-ids/template",
+  uploadIds: (id: string, file: File) => {
+    const form = new FormData();
+    form.append("file", file);
+    return request<IdSources & { ok: boolean }>(`/api/jobs/${id}/semantics-ids`, { method: "POST", body: form });
+  },
+  approveFlows: (id: string, tc_ids: string[]) =>
+    request<{ approved: string[]; dropped: string[]; resumed: boolean }>(`/api/jobs/${id}/generated/approve`, json("POST", { tc_ids })),
   setCodePath: (id: string, code_path: string | null) =>
     request<{ ok: boolean; code_path: string | null }>(`/api/jobs/${id}/code-path`, json("PATCH", { code_path })),
   generated: (id: string) => request<Generated>(`/api/jobs/${id}/generated`),

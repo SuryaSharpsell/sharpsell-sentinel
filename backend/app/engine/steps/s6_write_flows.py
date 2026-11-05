@@ -19,6 +19,7 @@ from app.db import session
 from app.db.models import Flow, IdContract, now
 from app.engine.context import StepContext, StepError, StepResult
 from app.events import bus
+from app.engine.steps.s5_ids import id_set, missing_for
 from app.maestro import lint
 from app.maestro.runner import maestro_bin
 from app.maestro.workspace import (feature_slug, file_tools, flow_cases, flow_file, selected_tc_ids, sync_suite,
@@ -54,12 +55,18 @@ def save_flow(f: Flow, **fields) -> Flow:
 def elements_block(job_id: str, tc_id: str) -> str:
     with session() as s:
         rows = s.exec(select(IdContract).where(IdContract.job_id == job_id)).all()
-    mine = [r for r in rows if tc_id in json.loads(r.tc_ids_json)]
+    mine = [r for r in rows if tc_id in json.loads(r.tc_ids_json) and r.exists_in_code]
     if not mine:
-        return "No element list for this case (step 5 found none); read the feature's flows for the IDs they use."
-    return "\n".join(f"- {r.screen}: {r.element} -> id: {r.semantics_id} "
-                     f"({'in the app' if r.exists_in_code else 'MISSING in the app: use it anyway; the app team adds it'})"
-                     for r in mine)
+        return "No element list for this case (step 5 found none); pick from the app's semantics IDs below."
+    return "\n".join(f"- {r.screen}: {r.element} -> id: {r.semantics_id}" for r in mine)
+
+
+def app_ids_block(ids) -> str:
+    """Every ID the app has: the only IDs a flow may use."""
+    if ids is None:
+        return ""
+    return ("\n\nThe app's semantics IDs (use only these; {name} marks a pattern, fill it e.g. _0):\n"
+            + "\n".join(f"- {i.id}" + (f": {i.doc[:80]}" if i.doc else "") for i in ids.ids))
 
 
 def case_block(c: dict) -> str:
@@ -73,9 +80,9 @@ def case_block(c: dict) -> str:
             + (f"\nNotes: {c['notes']}" if c.get("notes") else ""))
 
 
-def lint_case_file(root, rel: str, c: dict, feature_key: str) -> list[lint.Issue]:
+def lint_case_file(root, rel: str, c: dict, feature_key: str, known_ids=None) -> list[lint.Issue]:
     return lint.lint_file(root / rel, maestro=maestro_bin(), tc_id=c["tc_id"], feature_key=feature_key,
-                          requirement_ids=c["requirement_ids"])
+                          requirement_ids=c["requirement_ids"], known_ids=known_ids)
 
 
 def _run(ctx: StepContext) -> StepResult:
@@ -94,33 +101,51 @@ def _run(ctx: StepContext) -> StepResult:
     ctx.log(f"Writing flows for {len(chosen)} case(s) in {slug}/ of the draft suite"
             + ("" if maestro else " (Maestro CLI not found, so only Test Pilot's own lint checks them)"))
 
-    written_now, blocked = 0, []
+    known = id_set(job.id, ctx.settings)
+    if known is None:
+        ctx.warn("No semantics ID list (no app code here and no uploaded list): flows can't be checked against the app's IDs")
+    missing = missing_for(job.id)
+    written_now, blocked, no_ids = 0, [], []
     for n, c in enumerate(chosen, start=1):
         ctx.check_cancel()
         rel = flow_file(slug, c["tc_id"])
         f = flow_for(job.id, c["tc_id"]) or Flow(job_id=job.id, tc_id=c["tc_id"], path=rel)
-        if f.state in ("ready", "passed", "running", "fixing") or (f.state == "blocked" and f.blocked_reason != "lint"):
+        if c["tc_id"] in missing:  # never written with an ID the app doesn't have
+            need = missing[c["tc_id"]]
+            f = save_flow(f, path=rel, state="blocked", blocked_reason="missing_id", approved_at=None,
+                          last_error="The app has no semantics ID for: " + "; ".join(
+                              f"{r.element} ({r.screen}, suggested {r.semantics_id})" for r in need)
+                          + ". Add them in the app (Download IDs patch), or upload an updated ID list, then rerun step 5.")
+            no_ids.append(c["tc_id"])
+            continue
+        if f.state in ("passed", "running", "fixing") or (f.state == "blocked" and f.blocked_reason not in ("lint", "missing_id")):
             if (root / f.path).exists():
                 continue  # written already; step 7 decides what happens next
-        f = save_flow(f, path=rel, state="drafting", last_error=None, blocked_reason=None)
+        if f.state == "ready" and (root / f.path).exists():
+            stale = lint.errors(lint_case_file(root, f.path, c, job.feature_key, known))
+            if not stale:
+                continue  # written and still passes lint (with the app's IDs): waits for approval or step 7
+            ctx.log(f"{c['tc_id']}: rewriting: {stale[0].message[:160]}")
+        f = save_flow(f, path=rel, state="drafting", last_error=None, blocked_reason=None, approved_at=None)
         ctx.progress(f"Writing {c['tc_id']}: {c['title'][:60]}", n - 1, len(chosen))
         user = (f"Feature key: {job.feature_key}. Feature folder in the suite: {slug}/\n"
                 f"Write the flow at: {rel}\n"
                 "Env available to flows: APP_ID (always), LOGIN_EMAIL and LOGIN_OTP (used by the login subflows).\n\n"
-                f"Test case:\n{case_block(c)}\n\nElements and their semantics IDs:\n{elements_block(job.id, c['tc_id'])}")
+                f"Test case:\n{case_block(c)}\n\nElements and their semantics IDs:\n{elements_block(job.id, c['tc_id'])}"
+                + app_ids_block(known))
         written: list[str] = []
-        tools = file_tools(root, slug, maestro, c, job.feature_key, written=written)
+        tools = file_tools(root, slug, maestro, c, job.feature_key, written=written, known_ids=known)
         reply = run_agent(job_id=job.id, step_key=ctx.step_key, model_kind="write", prompt="s6_write_flow", user=user,
                           tools=tools, max_turns=MAX_TURNS, should_stop=ctx.cancel_flag.is_set)
         ctx.check_cancel()
-        issues = lint_case_file(root, rel, c, job.feature_key) if (root / rel).exists() else [
+        issues = lint_case_file(root, rel, c, job.feature_key, known) if (root / rel).exists() else [
             lint.Issue(0, "error", "The AI did not write the flow file")]
         if lint.errors(issues) and (root / rel).exists():  # one more go with the issues spelled out
             reply = run_agent(job_id=job.id, step_key=ctx.step_key, model_kind="write", prompt="s6_write_flow",
                               user=user + f"\n\nYour flow at {rel} still fails lint_flow:\n{lint.format_issues(issues)}\n"
                               "Fix it and run lint_flow until it prints PASS.",
                               tools=tools, max_turns=12, should_stop=ctx.cancel_flag.is_set)
-            issues = lint_case_file(root, rel, c, job.feature_key)
+            issues = lint_case_file(root, rel, c, job.feature_key, known)
         errs = lint.errors(issues)
         web_rel = None
         if not errs and web_url and "web" in c["platforms"]:
@@ -143,6 +168,11 @@ def _run(ctx: StepContext) -> StepResult:
     with session() as s:
         ready = s.exec(select(Flow).where(Flow.job_id == job.id, Flow.state.in_(["ready", "passed"]))).all()
     n_ready = sum(1 for r in ready if r.tc_id in {c["tc_id"] for c in chosen})
+    if no_ids:
+        ctx.warn(f"{len(no_ids)} case(s) need semantics IDs the app doesn't have, so they get no flow: {', '.join(no_ids[:15])}"
+                 + (" ..." if len(no_ids) > 15 else ""))
     if not n_ready:
-        raise StepError(f"No flow passed lint ({', '.join(blocked)}). Open a flow on the Flows tab to see the issues, then Retry.")
-    return StepResult("done", f"{n_ready} of {len(chosen)} flows ready" + (f" · {len(blocked)} failed lint" if blocked else ""))
+        raise StepError(f"No flow passed lint ({', '.join(blocked)})" + (f"; {len(no_ids)} case(s) miss IDs in the app" if no_ids else "")
+                        + ". Open the Flows tab to see why, then Retry.")
+    return StepResult("done", f"{n_ready} of {len(chosen)} flows ready for your review" + (f" · {len(blocked)} failed lint" if blocked else "")
+                      + (f" · {len(no_ids)} miss IDs in the app" if no_ids else ""))

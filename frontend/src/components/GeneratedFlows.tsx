@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, type GenFlow, type GenState, type Platform } from "../api/client";
+import { api, type CaseIds, type GenFlow, type GenState, type Generated, type Platform } from "../api/client";
 import { ErrorNote, Spinner, timeAgo } from "./ui";
 
 const PLATFORM_LABEL: Record<Platform, string> = { ios: "iOS", android: "Android", web: "Web" };
@@ -13,7 +13,7 @@ const STATE_STYLE: Record<GenState, string> = {
   blocked: "bg-red-50 text-red-700",
 };
 const CAUSE_LABEL: Record<string, string> = {
-  missing_id: "missing ID",
+  missing_id: "no ID in the app",
   app_bug: "app bug",
   test_data: "test data",
   environment: "environment",
@@ -44,6 +44,7 @@ export function GeneratedFlows({ jobId, stepsBusy }: { jobId: string; stepsBusy:
   return (
     <div className="space-y-5">
       <IdsCard jobId={jobId} />
+      <ReviewCard jobId={jobId} gen={gen} busy={stepsBusy} onOpen={setOpen} />
       <div className="card overflow-x-auto">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5">
           <div>
@@ -69,6 +70,7 @@ export function GeneratedFlows({ jobId, stepsBusy }: { jobId: string; stepsBusy:
               <tr>
                 <th className="px-3 py-2">Case</th>
                 <th className="px-3 py-2">State</th>
+                <th className="px-3 py-2">Semantics IDs</th>
                 {(["ios", "android", "web"] as Platform[]).map((p) => <th key={p} className="px-3 py-2">{PLATFORM_LABEL[p]}</th>)}
                 <th className="px-3 py-2">Fixes</th>
               </tr>
@@ -83,7 +85,13 @@ export function GeneratedFlows({ jobId, stepsBusy }: { jobId: string; stepsBusy:
                   <td className="px-3 py-2">
                     <StateChip state={f.state} />
                     {f.state === "blocked" && f.blocked_reason && <span className="ml-1.5 text-xs text-red-700">{CAUSE_LABEL[f.blocked_reason] ?? f.blocked_reason}</span>}
+                    {reviewable(f) && (
+                      <span className={`mt-0.5 block text-[11px] ${f.approved_at ? "text-emerald-700" : "text-amber-700"}`}>
+                        {f.approved_at ? "✓ approved" : "needs your review"}
+                      </span>
+                    )}
                   </td>
+                  <td className="px-3 py-2"><IdsChip ids={f.ids} /></td>
                   {(["ios", "android", "web"] as Platform[]).map((p) => <td key={p} className="px-3 py-2 text-xs"><PlatformCell flow={f} p={p} /></td>)}
                   <td className="px-3 py-2 text-xs text-slate-600">{f.attempts || "–"}</td>
                 </tr>
@@ -94,6 +102,103 @@ export function GeneratedFlows({ jobId, stepsBusy }: { jobId: string; stepsBusy:
       </div>
       {open !== null && <FlowPanel flowId={open} onClose={() => setOpen(null)} />}
       {picking && <CasePicker jobId={jobId} busy={stepsBusy} onClose={() => setPicking(false)} />}
+    </div>
+  );
+}
+
+/** A written flow a person can approve (not still being written, and not stopped by lint or a missing ID). */
+function reviewable(f: GenFlow): boolean {
+  return f.state !== "drafting" && !(f.state === "blocked" && (f.blocked_reason === "lint" || f.blocked_reason === "missing_id"));
+}
+
+/** Whether the app has every semantics ID the case needs (step 5's element list). */
+function IdsChip({ ids }: { ids: CaseIds | null }) {
+  if (!ids) return <span className="text-xs text-slate-400">no element list</span>;
+  if (ids.missing.length)
+    return (
+      <span className="text-xs text-red-700" title={ids.missing.map((m) => `${m.screen}: ${m.element} (suggested ${m.suggested})`).join("\n")}>
+        ✗ {ids.missing.length} missing: {ids.missing.map((m) => m.element).join(", ")}
+      </span>
+    );
+  return <span className="text-xs text-emerald-700" title={ids.ok.join("\n")}>✓ all {ids.ok.length} in the app</span>;
+}
+
+// ---------------------------------------------------------------- review before step 7
+function ReviewCard({ jobId, gen, busy, onOpen }: { jobId: string; gen: Generated; busy: boolean; onOpen: (id: number) => void }) {
+  const qc = useQueryClient();
+  const pending = gen.flows.filter((f) => reviewable(f) && !f.approved_at && f.state !== "passed");
+  const noIds = gen.flows.filter((f) => f.state === "blocked" && f.blocked_reason === "missing_id");
+  const [skip, setSkip] = useState<Set<string>>(new Set());
+  const approve = useMutation({
+    mutationFn: () => api.approveFlows(jobId, pending.filter((f) => !skip.has(f.tc_id)).map((f) => f.tc_id)),
+    onSuccess: () => {
+      setSkip(new Set());
+      qc.invalidateQueries({ queryKey: ["generated", jobId] });
+      qc.invalidateQueries({ queryKey: ["job", jobId] });
+    },
+  });
+  if (!gen.review.required || (!pending.length && !noIds.length)) return null;
+  const n = pending.length - skip.size;
+  const toggle = (t: string) => setSkip((s) => {
+    const next = new Set(s);
+    if (next.has(t)) next.delete(t);
+    else next.add(t);
+    return next;
+  });
+
+  return (
+    <div className={`card overflow-hidden ${gen.review.waiting ? "ring-2 ring-amber-300" : ""}`}>
+      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 px-4 py-2.5">
+        <div className="min-w-0">
+          <h3 className="text-sm font-semibold">
+            Review the flows before step 7 runs them
+            {gen.review.waiting && <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-800">step 7 is waiting for you</span>}
+          </h3>
+          <p className="text-xs text-slate-500">
+            Open each flow to read its YAML. Every ID in an approved flow is one the app has. Unticked flows are taken out of the pick.
+          </p>
+        </div>
+        {pending.length > 0 && (
+          <button className="btn-primary py-1.5 text-xs" disabled={!n || busy || approve.isPending} onClick={() => approve.mutate()}
+            title={busy ? "The job is running" : ""}>
+            {approve.isPending ? "Approving…" : `Approve ${n} flow${n === 1 ? "" : "s"}${gen.review.waiting ? " and run step 7" : ""}`}
+          </button>
+        )}
+      </div>
+      <ErrorNote error={approve.error} />
+      {pending.length > 0 && (
+        <ul className="max-h-80 divide-y divide-slate-100 overflow-y-auto text-sm">
+          {pending.map((f) => (
+            <li key={f.id} className="flex items-center gap-3 px-4 py-2">
+              <input type="checkbox" checked={!skip.has(f.tc_id)} onChange={() => toggle(f.tc_id)} />
+              <span className="min-w-0 flex-1 truncate">
+                <span className="mr-2 font-mono text-xs text-indigo-600">{f.tc_id}</span>
+                <span className="text-slate-800">{f.title}</span>
+                <span className="mr-2 text-xs text-slate-400"> · {f.priority}</span>
+              </span>
+              <IdsChip ids={f.ids} />
+              <button className="text-xs text-indigo-600 hover:underline" onClick={() => onOpen(f.id)}>View YAML</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {noIds.length > 0 && (
+        <div className="border-t border-slate-100 bg-red-50/40 px-4 py-2.5">
+          <p className="text-xs font-medium text-red-800">
+            {noIds.length} case{noIds.length === 1 ? "" : "s"} got no flow: the app has no semantics ID for an element they need.
+            Add the IDs in the app (Download IDs patch above) or upload an updated ID list, then retry step 5.
+          </p>
+          <ul className="mt-1.5 max-h-48 space-y-1 overflow-y-auto text-xs">
+            {noIds.map((f) => (
+              <li key={f.id}>
+                <span className="mr-2 font-mono text-indigo-600">{f.tc_id}</span>
+                <span className="text-slate-700">{f.title}</span>
+                <span className="text-red-700"> · needs: {(f.ids?.missing ?? []).map((m) => `${m.element} (${m.screen})`).join(", ") || f.last_error}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   );
 }
@@ -113,7 +218,12 @@ function IdsCard({ jobId }: { jobId: string }) {
   const [show, setShow] = useState(false);
   const [editing, setEditing] = useState(false);
   const [path, setPath] = useState("");
+  const [format, setFormat] = useState(false);
   useEffect(() => setPath(data?.code_path ?? ""), [data?.code_path]);
+  const upload = useMutation({
+    mutationFn: (f: File) => api.uploadIds(jobId, f),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["ids", jobId] }),
+  });
   const save = useMutation({
     mutationFn: () => api.setCodePath(jobId, path),
     onSuccess: () => {
@@ -149,12 +259,27 @@ function IdsCard({ jobId }: { jobId: string }) {
             </p>
           )}
           <ErrorNote error={save.error} />
+          <p className="text-xs text-slate-500">
+            {data.sources.total} semantics IDs the app has:{" "}
+            {data.sources.repo_found ? `${data.sources.code} from its code` : <span className="text-amber-700">app code not on this Mac</span>}
+            {data.sources.uploaded_file && ` · ${data.sources.uploaded} from ${data.sources.uploaded_file}`}
+            . Flows may use only these.
+          </p>
+          <ErrorNote error={upload.error} />
+          {upload.data && <p className="text-xs text-emerald-700">Uploaded {upload.data.uploaded} IDs. Retry step 5 to match the cases against them.</p>}
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          <label className="btn-secondary cursor-pointer py-1.5 text-xs" title="CSV, JSON or TXT. See Format.">
+            {upload.isPending ? "Uploading…" : data.sources.uploaded_file ? "Replace ID list" : "Upload ID list"}
+            <input type="file" accept=".csv,.json,.txt" className="hidden" disabled={upload.isPending}
+              onChange={(e) => { const f = e.target.files?.[0]; if (f) upload.mutate(f); e.target.value = ""; }} />
+          </label>
+          <button className="btn-secondary py-1.5 text-xs" onClick={() => setFormat((v) => !v)}>Format</button>
           {data.has_patch && <a className="btn-secondary py-1.5 text-xs" href={api.idPatchUrl(jobId)}>Download IDs patch</a>}
           {n > 0 && <button className="btn-secondary py-1.5 text-xs" onClick={() => setShow((s) => !s)}>{show ? "Hide" : "Show"} list</button>}
         </div>
       </div>
+      {format && <IdListFormat />}
       {n === 0 && <p className="border-t border-slate-100 px-4 py-3 text-sm text-slate-500">Step 5 lists the elements each automated case needs once the plan is approved.</p>}
       {show && (
         <div className="max-h-96 overflow-auto border-t border-slate-100">
@@ -188,6 +313,25 @@ function IdsCard({ jobId }: { jobId: string }) {
           </table>
         </div>
       )}
+    </div>
+  );
+}
+
+function IdListFormat() {
+  return (
+    <div className="space-y-2 border-t border-slate-100 bg-slate-50 px-4 py-3 text-xs text-slate-600">
+      <p>
+        Upload the app's semantics IDs when the app code isn't on this Mac (or to add IDs the code search misses). One row per ID, as
+        written in <span className="font-mono">Semantics(identifier: ...)</span>. For repeated rows, write the pattern with{" "}
+        <span className="font-mono">{"{name}"}</span> for the changing part. Screen and element are optional; they help match cases.
+      </p>
+      <p className="font-medium text-slate-700">CSV (recommended)</p>
+      <pre className="overflow-x-auto rounded bg-white p-2 font-mono text-[11px]">{`semantics_id,screen,element
+commwiz_share_recipient_continue,Confirm Recipient,Continue button
+commwiz_share_recent_recipient_{index},Select Recipient,Recent recipient row`}</pre>
+      <p className="font-medium text-slate-700">JSON, or plain text with one ID per line</p>
+      <pre className="overflow-x-auto rounded bg-white p-2 font-mono text-[11px]">{`[{"semantics_id": "commwiz_share_recipient_continue", "screen": "Confirm Recipient", "element": "Continue button"}]`}</pre>
+      <a className="text-indigo-600 hover:underline" href={api.idTemplateUrl}>Download a CSV template</a>
     </div>
   );
 }

@@ -42,6 +42,7 @@ class Settings:
     flows_max_cases: int = 10
     flows_tries: int = 5  # step 7: failed runs (each followed by a fix) before a platform is blocked
     flows_passes: int = 3  # step 7: passes in a row that make a flow passed
+    flows_review: bool = True  # step 7 waits until a person approves the flows step 6 wrote
     ai_routing: dict[str, str] = field(default_factory=lambda: {"plan": "claude", "write": "claude", "fast": "claude"})
     local_base_url: str = "http://127.0.0.1:11434/v1"  # any OpenAI-compatible server: Ollama, LM Studio, llama.cpp, MLX
     local_api_key_env: str = ""
@@ -128,6 +129,7 @@ def get_settings() -> Settings:
         flows_max_cases=int(raw.get("flows", {}).get("max_cases", 10)),
         flows_tries=int(raw.get("flows", {}).get("tries", 5)),
         flows_passes=int(raw.get("flows", {}).get("passes", 3)),
+        flows_review=bool(raw.get("flows", {}).get("review", True)),
         ai_routing={"plan": "claude", "write": "claude", "fast": "claude",
                     **{k: str(v).strip().lower() for k, v in raw.get("ai", {}).items() if k in ("plan", "write", "fast")}},
         local_base_url=str(raw.get("local", {}).get("base_url", "http://127.0.0.1:11434/v1")).rstrip("/"),

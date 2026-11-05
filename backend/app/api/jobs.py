@@ -44,6 +44,7 @@ ALLOWED = {
     "testcases": {".xlsx", ".xlsm", ".csv"},
     "apk": {".apk"},
     "ios_app": {".zip", ".ipa"},
+    "semantics_ids": {".csv", ".json", ".txt"},
 }
 
 
@@ -68,6 +69,19 @@ async def _save_upload(job_id: str, kind: str, up: UploadFile) -> Input:
     if dest.stat().st_size == 0:
         raise HTTPException(400, f"{up.filename} is empty")
     return Input(job_id=job_id, kind=kind, filename=up.filename, path=str(dest), sha256=h.hexdigest())
+
+
+async def _checked_id_list(job_id: str, up: UploadFile) -> Input:
+    """Saves an uploaded semantics ID list after checking it parses."""
+    from app.maestro import semantics
+
+    inp = await _save_upload(job_id, "semantics_ids", up)
+    try:
+        semantics.parse_id_list(Path(inp.path).read_text(errors="replace"), up.filename or inp.path)
+    except semantics.IdListError as e:
+        Path(inp.path).unlink(missing_ok=True)
+        raise HTTPException(400, str(e)) from e
+    return inp
 
 
 def _feature_key(name: str) -> str:
@@ -209,6 +223,7 @@ async def create_job(
     testcases: UploadFile | None = File(None),
     apk: UploadFile | None = File(None),
     ios_app: UploadFile | None = File(None),
+    semantics_ids: UploadFile | None = File(None),
 ):
     settings = get_settings()
     name = name.strip()
@@ -269,6 +284,8 @@ async def create_job(
             inputs.append(await _save_upload(job.id, "apk", apk))
         if ios_app and ios_app.filename:
             inputs.append(await _save_upload(job.id, "ios_app", ios_app))
+        if semantics_ids and semantics_ids.filename:
+            inputs.append(await _checked_id_list(job.id, semantics_ids))
     except HTTPException:
         import shutil
 

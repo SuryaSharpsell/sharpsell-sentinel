@@ -119,19 +119,24 @@ def _classify(user: str) -> dict:
 
 
 def flaky(title: str) -> bool:
-    """Cases the fake treats as hard: they need an ID the app lacks, and their first flow fails."""
+    """Cases the fake treats as hard: their first flow fails."""
     return "offline" in title.lower() or "template" in title.lower()
 
 
+def needs_new_id(title: str) -> bool:
+    """Cases whose element the app has no ID for: they get no flow."""
+    return "offline" in title.lower()
+
+
 def _ids(user: str) -> dict:
-    """One element per case: the first existing ID, plus a proposed one for flaky cases."""
+    """One element per case: the first existing ID, plus a proposed one for cases that need a new ID."""
     existing = re.findall(r"^- ([a-z0-9_]+(?:\{[a-z_]+\})?)\s+\(", user, re.M)
     first = next((i for i in existing if "{" not in i), None)
     key = (re.search(r"\(key ([A-Z0-9]+)\)", user) or [None, "feat"])[1].lower()
     cases = []
     for m in re.finditer(r"^(TC-[A-Z0-9]+-\d+): (.+)$", user, re.M):
         els = [{"screen": "Main", "element": "Share button", "semantics_id": first or f"{key}_share_button", "existing": bool(first)}]
-        if flaky(m.group(2)):
+        if needs_new_id(m.group(2)):
             els.append({"screen": "Main", "element": "Offline banner", "semantics_id": f"{key}_offline_banner", "existing": False})
         cases.append({"tc_id": m.group(1), "elements": els})
     return {"cases": cases}

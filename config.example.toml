@@ -65,6 +65,7 @@ priorities = ["P0"]       # which approved auto_e2e cases get flows by default (
 max_cases = 10            # at most this many by default; each flow is run 3+ times per platform in step 7
 tries = 5                 # step 7: failed runs (each followed by an AI fix) before a platform is blocked
 passes = 3                # step 7: passes in a row that make a flow "passed"
+review = true            # step 7 waits until you approve the flows step 6 wrote (Flows tab > Approve flows)
 
 # The two apps under test. `ids` = app IDs / bundle IDs a build may have.
 # A build whose ID is not listed only gives a warning; add the ID here if it is correct.

@@ -12,13 +12,16 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+import time
+from pathlib import Path
 
-from sqlmodel import delete
+from sqlmodel import delete, select
 
 from app.agents.claude import ask_json, cache_file
 from app.agents.schemas import IdsOut
 from app.db import session
-from app.db.models import IdContract
+from app.config import get_settings
+from app.db.models import IdContract, Input, Job
 from app.engine.context import StepContext, StepError, StepResult
 from app.engine.steps.s2_requirements import _screens_context
 from app.maestro import semantics
@@ -33,7 +36,46 @@ async def run(ctx: StepContext) -> StepResult:
 
 
 def code_folder(ctx: StepContext) -> str:
-    return (ctx.job.code_path if ctx.job.code_path is not None else ctx.settings.flows_code_path).strip().strip("/")
+    return _folder(ctx.job, ctx.settings)
+
+
+def _folder(job: Job, settings) -> str:
+    return (job.code_path if job.code_path is not None else settings.flows_code_path).strip().strip("/")
+
+
+_scans: dict[tuple[str, str], tuple[float, list[semantics.SemanticsId]]] = {}
+
+
+def uploaded_ids(job_id: str) -> list[semantics.SemanticsId]:
+    """The ID list uploaded for this job (the newest), for when the app code isn't on this Mac."""
+    with session() as s:
+        up = s.exec(select(Input).where(Input.job_id == job_id, Input.kind == "semantics_ids").order_by(Input.id.desc())).first()
+    if not up or not up.path or not Path(up.path).exists():
+        return []
+    try:
+        return semantics.parse_id_list(Path(up.path).read_text(errors="replace"), up.filename or up.path)
+    except semantics.IdListError:
+        return []
+
+
+def app_ids(job_id: str, settings=None) -> list[semantics.SemanticsId]:
+    """Every semantics ID the app has: the feature's code folder (when the app repo is here) plus the uploaded
+    list. Flows may use only these; Test Pilot never makes one up."""
+    settings = settings or get_settings()
+    with session() as s:
+        job = s.get(Job, job_id)
+    repo, folder = settings.app_repo_path, _folder(job, settings) if job else ""
+    code: list[semantics.SemanticsId] = []
+    if repo.is_dir():
+        key = (str(repo), folder)
+        hit = _scans.get(key)
+        if hit and time.monotonic() - hit[0] < 120:  # step 6 and 7 lint every flow; the code rarely changes meanwhile
+            code = hit[1]
+        else:
+            code = semantics.scan(repo, folder)[1]
+            _scans[key] = (time.monotonic(), code)
+    have = {i.id for i in code}
+    return code + [i for i in uploaded_ids(job_id) if i.id not in have]
 
 
 def _case_block(c: dict) -> str:
@@ -46,34 +88,58 @@ def _case_block(c: dict) -> str:
 def _ids_block(ids: list[semantics.SemanticsId]) -> str:
     lines = []
     for i in ids:
-        ref = i.constant or "literal Semantics(identifier:)"
+        ref = i.constant or (semantics.UPLOADED if i.file == semantics.UPLOADED else "literal Semantics(identifier:)")
         lines.append(f"- {i.id}  ({ref}{', pattern' if i.pattern else ''}{', not used by any widget' if not i.used else ''})"
                      + (f": {i.doc}" if i.doc else ""))
     return "\n".join(lines)
 
 
+def id_set(job_id: str, settings=None) -> semantics.IdSet | None:
+    """The app's IDs for lint rule 9, or None when there is no ID list at all (nothing to check against)."""
+    ids = app_ids(job_id, settings)
+    return semantics.IdSet(ids) if ids else None
+
+
+def missing_for(job_id: str) -> dict[str, list[IdContract]]:
+    """Case ID -> the elements step 5 found with no semantics ID in the app."""
+    with session() as s:
+        rows = s.exec(select(IdContract).where(IdContract.job_id == job_id, IdContract.exists_in_code == False)).all()  # noqa: E712
+    out: dict[str, list[IdContract]] = {}
+    for r in rows:
+        for t in json.loads(r.tc_ids_json):
+            out.setdefault(t, []).append(r)
+    return out
+
+
 def _run(ctx: StepContext) -> StepResult:
     repo = ctx.settings.app_repo_path
-    if not repo.is_dir():
-        raise StepError(f"App repo not found at {repo}. Fix app_repo_path in config.toml, then Retry.")
+    uploaded = uploaded_ids(ctx.job_id)
+    if not repo.is_dir() and not uploaded:
+        raise StepError(f"App repo not found at {repo}. Fix app_repo_path in config.toml, or upload the app's semantics "
+                        "ID list on the Flows tab (Element IDs > Upload ID list), then Retry.")
     cases = flow_cases(ctx.job_id)
     if not cases:
         return StepResult("done", "No approved auto_e2e cases, so no flows to write")
 
     folder = code_folder(ctx)
-    files, ids = semantics.scan(repo, folder)
+    files, ids = semantics.scan(repo, folder) if repo.is_dir() else ([], [])
     where = folder or "the whole app repo"
-    if not ids:
-        ctx.warn(f"No semantics IDs found in {where}. Every element will be proposed as new. "
-                 "Set the feature's code folder ([flows] code_path in config.toml) if this is wrong.")
-    else:
+    if repo.is_dir() and not ids:
+        ctx.warn(f"No semantics IDs found in {where}. "
+                 "Set the feature's code folder ([flows] code_path in config.toml) if this is wrong, or upload the ID list.")
+    elif ids:
         ctx.log(f"Found {len(ids)} semantics IDs in {where} ({', '.join(f.path.rsplit('/', 1)[-1] for f in files) or 'literals only'})"
                 + (f"; {sum(not i.used for i in ids)} are defined but not used by any widget" if any(not i.used for i in ids) else ""))
+    if uploaded:
+        have = {i.id for i in ids}
+        extra = [i for i in uploaded if i.id not in have]
+        ids = ids + extra
+        ctx.log(f"Uploaded ID list: {len(uploaded)} IDs ({len(extra)} not in the code)")
 
     context = "\n\n".join(x for x in [
         f"Feature: {ctx.job.name} (key {ctx.job.feature_key}).",
         _screens_context(ctx.job_id),
-        "Semantics IDs in the app code:\n" + (_ids_block(ids) or "(none)"),
+        "Semantics IDs in the app (code and uploaded list):\n" + (_ids_block(ids) or "(none)"),
     ] if x)
     cache_dir = ctx.artifacts_dir("ai", "s5_cache")
     found: dict[str, list] = {}
@@ -106,7 +172,7 @@ def _run(ctx: StepContext) -> StepResult:
         contract.append(IdContract(
             job_id=ctx.job_id, screen=r["screen"], element=r["element"], semantics_id=sid,
             exists_in_code=hit is not None, used_in_code=bool(hit and hit.used),
-            code_path=f"{hit.file}:{hit.line}" if hit else None, tc_ids_json=json.dumps(r["tc_ids"]),
+            code_path=(hit.file if hit.file == semantics.UPLOADED else f"{hit.file}:{hit.line}") if hit else None, tc_ids_json=json.dumps(r["tc_ids"]),
             proposed_constant=None if hit else semantics.constant_name(sid, prefix),
         ))
     with session() as s:
@@ -122,7 +188,7 @@ def _run(ctx: StepContext) -> StepResult:
         "used_in_code": r.used_in_code, "code_path": r.code_path, "test_cases": json.loads(r.tc_ids_json),
     } for r in contract], indent=2))
     patch_path = art / "proposed_ids.patch"
-    if missing:
+    if missing and repo.is_dir():
         new_file = f"{folder}/utils/{ctx.job.feature_key.lower()}_semantics_ids.dart" if folder else None
         patch = semantics.proposed_patch(repo, files[0] if files else None, [
             {"semantics_id": r.semantics_id, "screen": r.screen, "element": r.element, "constant": r.proposed_constant}

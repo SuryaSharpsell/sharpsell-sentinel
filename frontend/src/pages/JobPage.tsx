@@ -112,7 +112,7 @@ export default function JobPage() {
             <div className="space-y-4">
               <div className="card p-4">
                 <h3 className="mb-4 text-sm font-semibold">Steps</h3>
-                <StepTracker job={job} events={events} retrying={retry.isPending} onRetry={(s) => retry.mutate(s)} onReview={() => setTab("cases")} />
+                <StepTracker job={job} events={events} retrying={retry.isPending} onRetry={(s) => retry.mutate(s)} onReview={setTab} />
                 <ErrorNote error={retry.error} />
               </div>
               <Inputs job={job} />
