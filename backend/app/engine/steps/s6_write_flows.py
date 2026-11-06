@@ -20,7 +20,7 @@ from app.db.models import Flow, IdContract, now
 from app.engine.context import StepContext, StepError, StepResult
 from app.events import bus
 from app.engine.steps.s5_ids import id_set, missing_for
-from app.maestro import lint
+from app.maestro import lint, live as live_screen
 from app.maestro.runner import maestro_bin
 from app.maestro.workspace import (feature_slug, group_slug, file_tools, flow_cases, flow_file, selected_tc_ids, sync_suite,
                                    web_wrapper)
@@ -142,18 +142,24 @@ def _run(ctx: StepContext) -> StepResult:
                 f"Test case:\n{case_block(c)}\n\nElements and their semantics IDs:\n{elements_block(job.id, c['tc_id'])}"
                 + app_ids_block(known))
         written: list[str] = []
-        tools = file_tools(root, slug, maestro, c, job.feature_key, written=written, known_ids=known)
-        reply = run_agent(job_id=job.id, step_key=ctx.step_key, model_kind="write", prompt="s6_write_flow", user=user,
-                          tools=tools, max_turns=MAX_TURNS, should_stop=ctx.cancel_flag.is_set)
-        ctx.check_cancel()
-        issues = lint_case_file(root, rel, c, job.feature_key, known) if (root / rel).exists() else [
-            lint.Issue(0, "error", "The AI did not write the flow file")]
-        if lint.errors(issues) and (root / rel).exists():  # one more go with the issues spelled out
-            reply = run_agent(job_id=job.id, step_key=ctx.step_key, model_kind="write", prompt="s6_write_flow",
-                              user=user + f"\n\nYour flow at {rel} still fails lint_flow:\n{lint.format_issues(issues)}\n"
-                              "Fix it and run lint_flow until it prints PASS.",
-                              tools=tools, max_turns=12, should_stop=ctx.cancel_flag.is_set)
-            issues = lint_case_file(root, rel, c, job.feature_key, known)
+        live = live_screen.open_for(ctx.settings, job, c, root, slug)
+        user += live_screen.note(live.device if live else None)
+        tools = file_tools(root, slug, maestro, c, job.feature_key, written=written, known_ids=known) + (live.tools() if live else [])
+        try:
+            reply = run_agent(job_id=job.id, step_key=ctx.step_key, model_kind="write", prompt="s6_write_flow", user=user,
+                              tools=tools, max_turns=MAX_TURNS, should_stop=ctx.cancel_flag.is_set)
+            ctx.check_cancel()
+            issues = lint_case_file(root, rel, c, job.feature_key, known) if (root / rel).exists() else [
+                lint.Issue(0, "error", "The AI did not write the flow file")]
+            if lint.errors(issues) and (root / rel).exists():  # one more go with the issues spelled out
+                reply = run_agent(job_id=job.id, step_key=ctx.step_key, model_kind="write", prompt="s6_write_flow",
+                                  user=user + f"\n\nYour flow at {rel} still fails lint_flow:\n{lint.format_issues(issues)}\n"
+                                  "Fix it and run lint_flow until it prints PASS.",
+                                  tools=tools, max_turns=12, should_stop=ctx.cancel_flag.is_set)
+                issues = lint_case_file(root, rel, c, job.feature_key, known)
+        finally:
+            if live:
+                live.close()
         errs = lint.errors(issues)
         web_rel = None
         if not errs and web_url and "web" in c["platforms"]:
@@ -171,6 +177,7 @@ def _run(ctx: StepContext) -> StepResult:
             written_now += 1
             ctx.log(f"{c['tc_id']}: wrote {rel}" + (f" and {', '.join(new_subflows)}" if new_subflows else "")
                     + (f" · {sum(i.level == 'warning' for i in issues)} lint warning(s)" if any(i.level == "warning" for i in issues) else "")
+                    + (f" · looked at {live.device['name']} {live.calls} time(s)" if live and live.calls else "")
                     + (f". {reply.strip().splitlines()[0][:200]}" if reply.strip() else ""),
                     data={"flow_id": f.id, "path": rel})
     with session() as s:

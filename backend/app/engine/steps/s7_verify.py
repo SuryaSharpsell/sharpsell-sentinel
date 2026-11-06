@@ -29,7 +29,7 @@ from app.db.models import Flow, IdContract, Run, RunResult
 from app.engine.context import StepContext, StepError, StepResult
 from app.engine.steps.s5_ids import id_set, missing_for
 from app.engine.steps.s6_write_flows import case_block, lint_case_file, save_flow
-from app.maestro import devices, lint
+from app.maestro import devices, lint, live as live_screen
 from app.maestro.runner import PLATFORM_LABEL, app_id_for, build_for, maestro_bin, runs
 from app.maestro.workspace import compact_hierarchy, file_tools, flow_cases, selected_tc_ids, suite_root
 
@@ -167,7 +167,7 @@ def _label(ctx: StepContext, c: dict, history: list[str], hierarchy: str) -> Fai
 
 
 def _fix(ctx: StepContext, root: Path, slug: str, f: Flow, c: dict, platform: str, res: RunResult | None,
-         run: Run, history: list[str]) -> tuple[str, str] | None:
+         run: Run, history: list[str], dev: dict | None = None) -> tuple[str, str] | None:
     """Asks the AI to fix the flow. Returns (cause, reason) if it gives up, else None (the flow was rewritten)."""
     gave_up: dict = {}
 
@@ -182,6 +182,9 @@ def _fix(ctx: StepContext, root: Path, slug: str, f: Flow, c: dict, platform: st
     tools.append(Tool("give_up", "Stop fixing: the flow can't pass for a reason outside the flow.",
                       {"cause": {"type": "string", "enum": list(BLOCK_CAUSES)},
                        "reason": {"type": "string", "description": "One sentence a QA lead can act on"}}, give_up))
+    live = live_screen.open_for(ctx.settings, ctx.job, c, root, slug, device=dev)
+    if live:
+        tools += live.tools()
     flow_text = (root / f.path).read_text()
     hierarchy = _hierarchy(res)
     user = (f"Platform: {PLATFORM_LABEL.get(platform, platform)}\nFlow file: {f.path}"
@@ -190,10 +193,15 @@ def _fix(ctx: StepContext, root: Path, slug: str, f: Flow, c: dict, platform: st
             f"Failed step: {(res.failed_step if res else '') or 'unknown'}\n"
             f"Maestro error: {((res.error if res else None) or run.error or 'no error text')[:2000]}\n\n"
             f"Elements on screen at the failure (from Maestro's hierarchy):\n{hierarchy[:12000] or '(not captured)'}\n\n"
-            f"Earlier tries:\n" + ("\n".join(history[-6:]) or "(none)"))
+            f"Earlier tries:\n" + ("\n".join(history[-6:]) or "(none)")
+            + live_screen.note(live.device if live else None))
     shot = Path(res.screenshot_path) if res and res.screenshot_path and Path(res.screenshot_path).exists() else None
-    run_agent(job_id=ctx.job_id, step_key=ctx.step_key, model_kind="write", prompt="s7_fix_flow", user=user, tools=tools,
-              images=[shot] if shot else None, max_turns=20, should_stop=ctx.cancel_flag.is_set)
+    try:
+        run_agent(job_id=ctx.job_id, step_key=ctx.step_key, model_kind="write", prompt="s7_fix_flow", user=user, tools=tools,
+                  images=[shot] if shot else None, max_turns=20, should_stop=ctx.cancel_flag.is_set)
+    finally:
+        if live:
+            live.close()
     if gave_up:
         return gave_up["cause"], gave_up["reason"]
     return None
@@ -251,7 +259,7 @@ async def verify_platform(ctx: StepContext, root: Path, slug: str, f: Flow, c: d
         f = save_flow(f, state="fixing", last_error=err[:2000], attempts=f.attempts + 1)
         ctx.log(f"{f.tc_id}: fixing the flow (try {tries} of {max_tries}) for {PLATFORM_LABEL[p]}")
         before = (root / f.path).read_text()
-        gave = await asyncio.to_thread(_fix, ctx, root, slug, f, c, p, res, run, history)
+        gave = await asyncio.to_thread(_fix, ctx, root, slug, f, c, p, res, run, history, dev)
         if gave:
             return checked_block({"status": "blocked", "cause": gave[0], "reason": gave[1], "tries": tries,
                                   "run_id": run.id, "runs": run_ids}, job.id, err)

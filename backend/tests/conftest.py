@@ -70,6 +70,7 @@ def isolated(tmp_path, monkeypatch):
 
     cfg = tmp_path / "config.toml"
     example = _re.sub(r'^review = true', 'review = false', example, flags=_re.M)  # the review gate has its own test
+    example = _re.sub(r'^live_screen = true', 'live_screen = false', example, flags=_re.M)  # no maestro mcp in tests
     cfg.write_text(_re.sub(r'^app_repo_path = .*$', f'app_repo_path = "{repo}"', example, flags=_re.M))
     monkeypatch.setenv("TESTPILOT_CONFIG", str(cfg))
     wrapper = tmp_path / "maestro"

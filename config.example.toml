@@ -33,6 +33,10 @@ web_screen_size = "1440x900"
 auto_boot = true
 # Keep the Mac awake (caffeinate) while a step or a run is working
 keep_awake = true
+# Steps 6-7: while writing or fixing a flow, the AI may look at the booted simulator / emulator through
+# Maestro's MCP server (`maestro mcp`): it reads the real IDs on screen and checks a screen is reachable.
+# It waits while a run uses the device and never sends a message or opens another app.
+live_screen = true
 # Git branch step 9 starts testpilot/<feature> from ("" = the app repo's current HEAD commit)
 base_branch = ""
 

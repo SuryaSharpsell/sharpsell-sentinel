@@ -198,6 +198,11 @@ class RunManager:
         t = self._tasks.get(run_id)
         return bool(t and not t.done())
 
+    def device_busy(self, device_id: str) -> bool:
+        """A run is using (or waiting for) this device."""
+        lock = self._locks.get(device_id)
+        return bool(lock and lock.locked())
+
     def is_active(self, run_id: int) -> bool:
         t = self._tasks.get(run_id)
         return bool(t and not t.done())
@@ -226,6 +231,11 @@ class RunManager:
             self._cancelled.discard(run_id)
 
     async def _execute(self, run_id: int, job: Job, web_url: str | None, label: str) -> Run:
+        from app.maestro.live import device_lock
+        with session() as s:
+            device_id = s.get(Run, run_id).device_id
+        while device_lock(device_id).locked():  # the AI is looking at this device (steps 6-7): a few seconds
+            await asyncio.sleep(1)
         run = _update(run_id, status="running", started_at=now())
         out = run_dir(run)
         _update(run_id, report_dir=str(out))
