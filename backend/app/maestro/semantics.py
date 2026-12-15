@@ -53,7 +53,10 @@ def _git_files(repo: Path, folder: str, globs: tuple[str, ...]) -> list[str]:
     base = folder.strip("/")
     specs = [f"{base}/{g}" if base else g for g in globs]  # git pathspec: * also matches "/", so any depth
     try:
-        out = subprocess.run(["git", "-C", str(repo), "ls-files", "--", *specs], capture_output=True, text=True, timeout=60)
+        # Tracked files plus new ones not committed yet (but not ignored ones): a team adding an IDs file
+        # shouldn't have to commit it before Test Pilot sees its IDs.
+        out = subprocess.run(["git", "-C", str(repo), "ls-files", "--cached", "--others", "--exclude-standard", "--", *specs],
+                             capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
         return []
     return sorted({l for l in out.stdout.splitlines() if l})
@@ -100,6 +103,10 @@ def parse_ids_file(text: str, rel: str) -> IdsFile | None:
             name, body = (cm or fm).group(1), (cm or fm).group(2)
             value, variable = _resolve(body, consts)
             sid = SemanticsId(value, f"{f.class_name}.{name}", rel, i, pattern=variable or bool(fm), doc=" ".join(doc)[:200])
+            if cm and name.endswith("Prefix") and not variable:
+                # A prefix the app adds a label to at runtime (StandardSemanticsIds.filterChip: "Opted Out" ->
+                # <prefix>_opted_out): the elements are <prefix>_<label>, not the prefix itself.
+                sid.id, sid.pattern = f"{value}_{{label}}", True
             if fm:
                 param = re.search(r"\(\s*([A-Z]\w*)\s+(\w+)\s*\)", s)
                 if param and param.group(1) not in ("String", "int", "double", "num", "Object"):

@@ -1,0 +1,7 @@
+# Maestro workspace config for the admin panel's suite. Started by Test Pilot.
+# Only the web versions are run: each sets the panel's URL, then runs its case's flow.
+flows:
+  - "*/web/*.yaml"
+excludeTags:
+  - sends-message
+  - can-send

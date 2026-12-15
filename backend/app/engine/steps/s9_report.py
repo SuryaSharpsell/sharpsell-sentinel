@@ -14,8 +14,9 @@ import yaml
 from sqlmodel import select
 
 from app import versions
+from app.config import get_settings
 from app.db import session
-from app.db.models import Flow, JobStep, Run
+from app.db.models import Flow, JobStep, Run, RunResult
 from app.engine.context import StepContext, StepError, StepResult
 from app.gitops import GitError, commit_to_branch
 from app.maestro.runner import PLATFORM_LABEL
@@ -26,20 +27,48 @@ async def run(ctx: StepContext) -> StepResult:
     return await asyncio.to_thread(_run, ctx)
 
 
+SUITE = ("s7_suite", "s8_run")  # suite runs: step 7's (one per feature group and platform), or the old step 8's
+
+
 def latest_runs(job_id: str) -> list[Run]:
-    """Newest finished run per platform from the latest step 8. Older runs (a manual run on a platform step 8
-    skipped, an earlier step 8) are left out; without any step 8 run, the newest run of any kind per platform."""
+    """The suite runs of the latest step 7: one per feature group and platform, before any fix. Older runs (a
+    manual run, an earlier step 7, single-flow re-runs) are left out; without a suite run, the newest finished run
+    of any kind per platform."""
     with session() as s:
         rows = s.exec(select(Run).where(Run.job_id == job_id, Run.status.in_(["passed", "failed"])).order_by(Run.id.desc())).all()
-        s8 = s.exec(select(JobStep).where(JobStep.job_id == job_id, JobStep.step_key == "s8_run")).first()
-    since = s8.started_at if s8 else None
+        s7 = s.exec(select(JobStep).where(JobStep.job_id == job_id, JobStep.step_key == "s7_verify")).first()
+    since = s7.started_at if s7 else None
+    sess = get_settings().job_dir(job_id) / "artifacts" / "s7_session.json"
+    if sess.exists():  # a step 7 paused and continued is one session: its runs since the first start
+        since = datetime.fromisoformat(json.loads(sess.read_text())["started"])
     naive = lambda t: t.replace(tzinfo=None)  # noqa: E731  (SQLite gives some back without a timezone)
-    current = [r for r in rows if r.source == "s8_run" and since and naive(r.created_at) >= naive(since)]
-    rows = current or rows
+    current = [r for r in rows if r.source in SUITE and since and naive(r.created_at) >= naive(since)]
+    if current:
+        return sorted(current, key=lambda r: r.id)
     best: dict[str, Run] = {}
-    for r in sorted(rows, key=lambda r: (r.source != "s8_run", -r.id)):
+    for r in rows:
         best.setdefault(r.platform, r)
     return list(best.values())
+
+
+def suite_counts(runs: list[Run]) -> dict[str, tuple[int, int]]:
+    """Platform -> (passed, flows) over the suite runs, each flow counted once (its first result): a paused and
+    continued step 7 runs a group again for the flows it hadn't finished."""
+    with session() as s:
+        res = s.exec(select(RunResult).where(RunResult.run_id.in_([r.id for r in runs])).order_by(RunResult.run_id)).all() if runs else []
+    plat = {r.id: r.platform for r in runs}
+    first: dict[tuple[str, str], str] = {}
+    for x in res:
+        first.setdefault((plat[x.run_id], x.flow_file), x.status)
+    out: dict[str, tuple[int, int]] = {}
+    for (p, _), status in first.items():
+        a, b = out.get(p, (0, 0))
+        out[p] = (a + (status == "passed"), b + 1)
+    if not out:  # runs without per-flow results: their own counts
+        for r in runs:
+            a, b = out.get(r.platform, (0, 0))
+            out[r.platform] = (a + r.passed, b + r.passed + r.failed)
+    return out
 
 
 def catalog_yaml(job, version, cases: list[dict], flow_paths: dict[str, str] | None = None) -> str:
@@ -91,9 +120,13 @@ def _run(ctx: StepContext) -> StepResult:
     for group in sorted({Path(p).parts[1] for p in flow_paths.values()}):  # each group folder's own subflows
         for sub in sorted((root / group / "subflows").glob("*.yaml")):
             files[f"{suite_dir}/{group}/subflows/{sub.name}"] = sub.read_text()
+    if flow_paths and ctx.settings.suite_source != ctx.settings.maestro_dir:  # the repo has no suite yet: start it
+        for p in sorted(ctx.settings.suite_source.rglob("*")):
+            if p.is_file() and "__pycache__" not in p.parts:
+                files.setdefault(f"{suite_dir}/{p.relative_to(ctx.settings.suite_source).as_posix()}", p.read_text())
     runs = latest_runs(job.id)
     if not runs:
-        raise StepError("No finished run with results yet. Retry step 8, or run flows from Flows and runs, then Retry.")
+        raise StepError("No finished run with results yet. Retry step 7, or run flows from the Runs tab, then Retry.")
 
     by_type = {t: sum(1 for c in cases if c["type"] == t) for t in versions.TYPES}
     manual = [c for c in cases if c["type"] in versions.MANUAL_TYPES]
@@ -146,7 +179,7 @@ def _run(ctx: StepContext) -> StepResult:
             f"Test Pilot: {job.name} test catalog{f' and {len(flow_paths)} flows' if flow_paths else ''} "
             f"(plan v{v.version_no}, {stamp})\n\n"
             f"{len(cases)} cases, {cov['covered']}/{cov['requirements']} requirements covered."
-            + (f" Flows passed {ctx.settings.flows_passes} runs in a row on each platform." if flow_paths else "")
+            + (" Flows passed the suite run on each platform (a fixed flow passed its re-runs too)." if flow_paths else "")
             + " Generated by Test Pilot.",
         )
     except GitError as e:
@@ -162,5 +195,5 @@ def _run(ctx: StepContext) -> StepResult:
     if flow_paths and not (Path(out["worktree"]) / suite_dir / "subflows").is_dir():
         ctx.warn(f"The branch has the new flows but not the suite's shared {suite_dir}/subflows/ (they aren't committed in "
                  f"the app repo yet), so the flows run only next to a checkout that has them. Commit {suite_dir}/ first.")
-    run_txt = " · ".join(f"{PLATFORM_LABEL.get(r.platform, r.platform)} {r.passed}/{r.passed + r.failed}" for r in runs)
+    run_txt = " · ".join(f"{PLATFORM_LABEL.get(p, p)} {a}/{b}" for p, (a, b) in suite_counts(runs).items())
     return StepResult("done", f"{branch}{' @ ' + out['commit'] if out['commit'] else ''} · {run_txt}")

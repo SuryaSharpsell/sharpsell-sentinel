@@ -343,7 +343,27 @@ def edit_case(case_id: int, raw: dict[str, Any]) -> dict[str, Any]:
         out = case_to_dict(row)
     bus.emit(v.job_id, "testcases.edited", f"{out['tc_id']} edited in v{target_v.version_no}: {', '.join(changed)}",
              data={"version": target_v.version_no, "case_id": out["id"], "fields": changed})
+    if changed == ["priority"] and v.approved_at and target_v.id != v.id:
+        # Priority changes which flows run first, not what a test does: the plan stays approved (the diff shows it)
+        with session() as s:
+            row = s.get(TestcaseVersion, target_v.id)
+            row.approved_at = now()
+            row.note = f"Priority of {out['tc_id']} changed from v{v.version_no} ({before['priority']} → {out['priority']}); kept approved"
+            s.add(row)
+            s.commit()
+        bus.emit(v.job_id, "testcases.approved", f"Test plan v{target_v.version_no} kept approved: only {out['tc_id']}'s priority changed",
+                 data={"version": target_v.version_no})
     return out
+
+
+def set_priority(job_id: str, tc_id: str, priority: str) -> dict[str, Any] | None:
+    """Sets one case's priority in the latest version (see edit_case: an approved plan stays approved). None when the
+    latest version has no such case."""
+    if priority not in PRIORITIES:
+        raise VersionError(f"Priority must be one of {', '.join(PRIORITIES)}")
+    v = latest(job_id)
+    tc = next((c for c in cases(v.id) if c.tc_id == tc_id), None) if v else None
+    return edit_case(tc.id, {"priority": priority}) if tc else None
 
 
 def add_case(job_id: str, raw: dict[str, Any], feature_key: str) -> dict[str, Any]:

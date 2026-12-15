@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { api, type CaseFields, type Requirement, type TestCase } from "../api/client";
 import { EMPTY_CASE, FIELD_LABEL, PLATFORM_LABEL, PLATFORMS, PRIORITIES, PriorityBadge, TYPE_HELP, TYPE_LABEL, TYPES, TypeBadge, isManual } from "./caseMeta";
 import { ErrorNote } from "./ui";
@@ -18,6 +18,7 @@ export function CasePanel({
   groups,
   onClose,
   onSaved,
+  onOpenFlow,
 }: {
   jobId: string;
   testCase: TestCase | null; // null = new case
@@ -27,6 +28,7 @@ export function CasePanel({
   groups?: string[];
   onClose: () => void;
   onSaved: (c: TestCase | null, message: string) => void;
+  onOpenFlow?: (path: string) => void; // opens the case's flow on the Flows tab
 }) {
   const isNew = testCase === null;
   const [editing, setEditing] = useState(isNew);
@@ -79,7 +81,7 @@ export function CasePanel({
       >
         <header className="flex items-start justify-between gap-3 border-b border-slate-100 px-5 py-4">
           <div className="min-w-0">
-            <p className="font-mono text-xs text-indigo-700">
+            <p className="font-mono text-xs text-brand-700">
               {isNew ? "New case" : testCase.tc_id}
               {testCase?.source_tc_id && testCase.source_tc_id !== testCase.tc_id && (
                 <span className="ml-2 text-slate-400">from uploaded {testCase.source_tc_id}</span>
@@ -144,8 +146,8 @@ export function CasePanel({
                       onClick={() => toggle("requirement_ids", r.req_id)}
                       className={`rounded-md px-2 py-1 font-mono text-xs ring-1 ring-inset ${
                         draft.requirement_ids.includes(r.req_id)
-                          ? "bg-indigo-600 text-white ring-indigo-600"
-                          : "bg-white text-slate-600 ring-slate-300 hover:ring-indigo-400"
+                          ? "bg-brand-600 text-white ring-brand-600"
+                          : "bg-white text-slate-600 ring-slate-300 hover:ring-brand-400"
                       }`}
                     >
                       {r.req_id}
@@ -198,7 +200,7 @@ export function CasePanel({
               <ErrorNote error={save.error} />
             </div>
           ) : (
-            testCase && <Details c={testCase} />
+            testCase && <Details c={testCase} jobId={jobId} onOpenFlow={onOpenFlow} />
           )}
         </div>
 
@@ -253,7 +255,7 @@ function Field({ label, hint, children }: { label: string; hint?: string; childr
   );
 }
 
-function Details({ c }: { c: TestCase }) {
+function Details({ c, jobId, onOpenFlow }: { c: TestCase; jobId: string; onOpenFlow?: (path: string) => void }) {
   const manual = isManual(c.type);
   const row = (label: string, value: ReactNode, show = true) =>
     show && (
@@ -264,6 +266,7 @@ function Details({ c }: { c: TestCase }) {
     );
   return (
     <dl className="space-y-4">
+      <CaseFlow c={c} jobId={jobId} onOpenFlow={onOpenFlow} />
       {manual && (
         <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
           <p className="text-xs font-semibold uppercase tracking-wide text-amber-800">Why this is manual</p>
@@ -276,6 +279,14 @@ function Details({ c }: { c: TestCase }) {
       {row(FIELD_LABEL.requirement_ids, c.requirement_ids.join(", ") || "None")}
       {row(FIELD_LABEL.platforms, c.platforms.map((p) => PLATFORM_LABEL[p] ?? p).join(", ") || "None")}
       {row(FIELD_LABEL.preconditions, c.preconditions, !!c.preconditions)}
+      {c.admin && (
+        <div className={`rounded-lg border p-3 ${c.admin.problems.length ? "border-red-200 bg-red-50" : "border-slate-200 bg-slate-50"}`}>
+          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Admin settings before the run</p>
+          {c.admin.settings && <p className="mt-1 break-words font-mono text-xs text-slate-800">{c.admin.settings}</p>}
+          {c.admin.problems.map((p, i) => <p key={i} className="mt-1 text-sm text-red-800">{p}</p>)}
+          {c.admin.problems.length > 0 && <p className="mt-1 text-xs text-red-700">Fix the Admin: lines in Preconditions, or this case can't run. The Admin settings panel on Run &amp; fix lists the actions.</p>}
+        </div>
+      )}
       {row(
         FIELD_LABEL.steps,
         <ol className="list-decimal space-y-1 pl-5">
@@ -290,5 +301,62 @@ function Details({ c }: { c: TestCase }) {
       {row(FIELD_LABEL.automation_path, c.automation_path, !manual && !!c.automation_path)}
       {row(manual ? "Evidence and device" : FIELD_LABEL.notes, c.notes, !!c.notes)}
     </dl>
+  );
+}
+
+const FLOW_STATE: Record<string, string> = {
+  drafting: "being written", ready: "written, waiting for review", running: "running", fixing: "being fixed by the AI",
+  passed: "passed", failed: "failed", blocked: "blocked",
+};
+
+/** The Maestro flow that automates this case, and which of its steps the flow carries out. */
+function CaseFlow({ c, jobId, onOpenFlow }: { c: TestCase; jobId: string; onOpenFlow?: (path: string) => void }) {
+  const { data: gen } = useQuery({ queryKey: ["generated", jobId], queryFn: () => api.generated(jobId) });
+  const flow = gen?.flows.find((f) => f.tc_id === c.tc_id);
+  const { data: file } = useQuery({
+    queryKey: ["suite-file", jobId, flow?.path], queryFn: () => api.suiteFile(jobId, flow!.path), enabled: !!flow?.path && flow.state !== "drafting",
+  });
+  if (!gen) return null;
+  const cand = gen.candidates.find((x) => x.tc_id === c.tc_id);
+  const box = (body: ReactNode, tone = "slate") => (
+    <div className={`rounded-lg border p-3 ${tone === "red" ? "border-red-200 bg-red-50" : "border-slate-200 bg-slate-50"}`}>
+      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Maestro flow</p>
+      <div className="mt-1 text-sm text-slate-800">{body}</div>
+    </div>
+  );
+  if (!flow) {
+    if (c.type !== "auto_e2e") return box(<span className="text-slate-600">None: only automated end-to-end cases get a Maestro flow.</span>);
+    if (cand && !cand.selected) return box(<span className="text-slate-600">None yet: this case isn't picked for flows. Pick it with Pick cases on the Flows tab.</span>);
+    return box(<span className="text-slate-600">Not written yet: step 6 writes it once the plan is approved.</span>);
+  }
+  const map = file?.map;
+  const missing = map?.cases.filter((m) => !m.lines.length).map((m) => m.n) ?? [];
+  const approved = !!flow.approved_at;
+  return box(
+    <>
+      <button className="break-all text-left font-mono text-xs text-brand-600 hover:underline disabled:text-slate-700 disabled:no-underline"
+        disabled={!onOpenFlow} onClick={() => onOpenFlow?.(flow.path)} title="Open on the Flows tab">
+        {flow.path}
+      </button>
+      <p className="mt-1 text-xs text-slate-600">
+        {flow.state === "blocked" && flow.blocked_reason === "missing_id" ? "Blocked: the app has no ID for an element this case needs" : FLOW_STATE[flow.state] ?? flow.state}
+        {approved && <span className="text-emerald-700"> · approved</span>}
+        {flow.web_path && <> · web version <span className="font-mono">{flow.web_path}</span></>}
+      </p>
+      {map?.by && (
+        <p className={`mt-1 text-xs ${missing.length ? "text-red-700" : "text-emerald-700"}`}>
+          {missing.length
+            ? `Step${missing.length === 1 ? "" : "s"} ${missing.join(", ")} of ${c.steps.length} not in the flow`
+            : `All ${c.steps.length} steps are in the flow`}
+          {map.by === "guess" && <span className="text-slate-500"> (matched by IDs and words)</span>}
+        </p>
+      )}
+      {onOpenFlow && (
+        <button className="mt-2 text-xs font-medium text-brand-600 hover:underline" onClick={() => onOpenFlow(flow.path)}>
+          Open on the Flows tab, beside this case →
+        </button>
+      )}
+    </>,
+    missing.length ? "red" : "slate",
   );
 }

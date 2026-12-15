@@ -136,7 +136,9 @@ def test_steps_8_and_9_run_suite_and_commit_catalog(client, sample_pdf):
     job = wait_for(client, job_id)
     steps = {s["key"]: s for s in job["steps"]}
     assert job["status"] == "done", [(k, v["status"], v["error"]) for k, v in steps.items() if v["error"]]
-    assert steps["s8_run"]["status"] == "done" and steps["s8_run"]["summary"] == "web 1/1 passed"  # only a web URL: web/ flows
+    assert "s8_run" not in steps  # step 7's suite run is the report's run now
+    assert steps["s7_verify"]["status"] == "done" and "100% passed in the suite run" in steps["s7_verify"]["summary"]
+    assert steps["s9_report"]["summary"].endswith("web 1/1")  # only a web URL: web/ flows
     assert steps["s9_report"]["summary"].startswith("testpilot/share-flow-v2 @ ")
 
     repo = get_settings().app_repo_path

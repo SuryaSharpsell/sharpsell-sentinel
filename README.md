@@ -107,6 +107,55 @@ No API key handy? `TESTPILOT_FAKE_AI=1 ./testpilot ui` runs every step with an o
 - **Flows Test Pilot writes** (steps 6–7) run from `data/jobs/<job>/suite/`, a copy of the app repo's suite refreshed at step 6, so `../subflows/...` works as it will in the app repo. In sharp-sell the `Maestro/` folder isn't committed yet, so the `testpilot/` branch gets the new flows without the shared subflows; commit `Maestro/` there first. A flow blocked on a missing ID passes once the app has the ID: apply `proposed_ids.patch` (each constant still needs a `Semantics` widget where the element is drawn), rebuild, and Retry step 7.
 - Run output lives in `data/jobs/<job>/runs/<run>/` (`evidence.html`, `report.html`, `evidence/`, `maestro-output.txt`, `command.txt`). Nothing is written into the app repo except by step 9's branch.
 
+### Admin web app
+
+New job asks what to test: the Sharpsell app (then Common, Standalone or both, with its builds) or the **Admin web app**, which takes only its web URL.
+
+| | Sharpsell app | Admin web app |
+|---|---|---|
+| Repo (step 5 reads IDs, step 9 commits) | `app_repo_path` | `[apps.admin] repo_path` |
+| Login | `LOGIN_EMAIL`, `LOGIN_OTP` | `ADMIN_LOGIN_EMAIL`, `ADMIN_LOGIN_OTP` (flows still read `LOGIN_EMAIL` / `LOGIN_OTP`) |
+| Test switch | `?e2e=1` | `#e2e=1`, added to the URL by Test Pilot |
+| Shared Test suite page | yes | no, its flows stay in the job and on the admin repo's branch |
+
+Before the first run:
+
+1. The deployed panel must have the `#e2e=1` switch and the login IDs (`admin_login_email`, `admin_login_phone`, `admin_login_type_email`, `admin_login_submit`, `admin_login_otp`, `admin_home`). Without them Maestro sees an empty page.
+2. Put a test admin with a fixed OTP in `.env` and restart Test Pilot. Use a test company: admin tests change its settings for everyone.
+3. Keep the checkout at `repo_path` up to date: step 5 reads the semantics IDs from the files on disk.
+
+Admin flows use semantics IDs only, like the app's. While the panel has few IDs, expect many cases to stop as "missing ID"; step 5 gives a patch that adds them. If the admin repo has no `Maestro/` suite, the job starts from `backend/app/maestro/starter_admin/`, and step 9 commits it with the flows.
+
+### Admin settings before an app test
+
+Some app cases need an admin setting first, for example "source `lms` is Locked". Give the app job an **Admin web app URL** (on New job, or later on the **Run & fix** tab under **Admin settings**). A case then lists what it needs in **Preconditions**, one line per setting:
+
+```
+Admin: set source | SOURCE=lms | ENABLED=on | MODE=locked
+Admin: set consent level | LEVEL=L2
+Admin: set number masking | MASKING=on
+```
+
+That panel lists the actions and their values. Step 3 writes these lines when the job has an admin URL, and step 4 marks lines it can't use.
+
+For each run, Test Pilot:
+
+1. Logs in to the admin panel in a hidden browser (`ADMIN_LOGIN_EMAIL` / `ADMIN_LOGIN_OTP`) and changes only the settings that differ. Evidence: `runs/<run>/admin/`.
+2. Closes the app fully (login is kept), so it reads the new settings when it starts.
+3. Runs the case's normal flow.
+4. After the last run, puts the settings back to their **normal values**.
+
+Cases with no `Admin:` line run first, then cases are grouped by the settings they need. Expect 30 to 60 seconds for each change. If the admin part fails, the app test does not run and the case is blocked as "admin setup failed", with a screenshot; the AI does not try to fix it.
+
+Keep the company safe:
+
+- Enter each setting's normal value once (Run & fix > Admin settings). A case whose setting has no normal value does not run.
+- Settings are put back after pass, fail and cancel. If Test Pilot was stopped midway, the home page shows **Admin settings left changed** with a **Put back** button.
+- Runs on the same admin URL wait for each other.
+- The app re-reads its share config in the background after start, with no "done" signal, so a very fast first step could still see the old value. Flows wait for the screen that shows it.
+
+Actions live in `backend/app/maestro/starter_admin/actions/`, or in the admin repo's `Maestro/actions/` once it has one. Each file's header lists its parameters (`# Key:`, `# Values:`, `# Never:`). The Share config IDs they use are on the admin panel's `feat/maestro-e2e-switch` branch, which must be deployed first.
+
 ### Test case spreadsheet columns
 
 Download and upload use the same headers, in this order: ID, Title, Requirement, Priority, Type, Reason, Platforms, Preconditions, Steps, Expected, Test data, Automation path, Notes. The first 11 are the build spec's fixed order; the last two come back on upload so nothing is lost. Steps are one per line (numbering is optional), requirements and platforms are comma-separated. A re-uploaded file needs the ID column so cases can be matched; rows without an ID become new cases. Columns missing from the file keep their values from the latest version.

@@ -1,7 +1,8 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Link, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Link, NavLink, Route, Routes } from "react-router-dom";
+import { BrandMark, Wordmark } from "./components/Brand";
 import Home from "./pages/Home";
 import NewJob from "./pages/NewJob";
 import JobPage from "./pages/JobPage";
@@ -11,24 +12,29 @@ import "./index.css";
 const qc = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: true } } });
 
 function Shell() {
+  const nav = (active: boolean) =>
+    `rounded-full px-3.5 py-1.5 text-[15px] font-semibold transition ${active ? "bg-brand-50 text-brand-700" : "text-slate-700 hover:text-brand-700"}`;
   return (
-    <div className="min-h-screen">
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-6">
-          <Link to="/" className="flex items-center gap-2 font-semibold">
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-600 text-white">
-              <svg viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="2.5">
-                <path d="M5 10.5l3.2 3.2L15 7" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </span>
-            Test Pilot
-            <span className="text-sm font-normal text-slate-400">Sharpsell</span>
+    <div className="min-h-screen bg-canvas">
+      <div className="bg-gradient-to-r from-plum-950 via-plum-800 to-brand-600 text-white">
+        <div className="mx-auto flex h-9 max-w-7xl items-center justify-center gap-2 px-6 text-[13px]">
+          <span className="h-2 w-2 rounded-full bg-sun-400 ring-4 ring-sun-400/25" />
+          <span className="font-semibold">AI test automation</span>
+          <span className="text-white/40">|</span>
+          <span className="text-white/80">Test cases → Maestro flows → runs on your devices → report</span>
+        </div>
+      </div>
+      <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur">
+        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-6 px-6">
+          <Link to="/" className="flex items-center gap-2.5">
+            <BrandMark />
+            <Wordmark />
           </Link>
-          <nav className="flex items-center gap-5 text-sm">
-            <Link to="/" className="text-slate-600 hover:text-indigo-600">Jobs</Link>
-            <Link to="/suite" className="text-slate-600 hover:text-indigo-600">Test suite</Link>
-            <span className="text-xs text-slate-400">v0.4 · M1–M5</span>
+          <nav className="flex items-center gap-1">
+            <NavLink to="/" end className={({ isActive }) => nav(isActive)}>Jobs</NavLink>
+            <NavLink to="/suite" className={({ isActive }) => nav(isActive)}>Test suite</NavLink>
           </nav>
+          <Link to="/new" className="btn-primary px-5 py-2.5">+ New job</Link>
         </div>
       </header>
       <main className="mx-auto max-w-7xl px-6 py-8">
@@ -36,6 +42,7 @@ function Shell() {
           <Route path="/" element={<Home />} />
           <Route path="/new" element={<NewJob />} />
           <Route path="/jobs/:id" element={<JobPage />} />
+          <Route path="/jobs/:id/:stage" element={<JobPage />} />
           <Route path="/suite" element={<SuitePage />} />
         </Routes>
       </main>

@@ -1,0 +1,10 @@
+# After Save: the control shows the saved value (env ID, an id that says its value). The page may be scrolled anywhere.
+appId: ${APP_ID}
+---
+- runFlow: to_top.yaml
+- scrollUntilVisible:
+    element:
+      id: ${ID}
+    direction: DOWN
+    speed: 80  # short steps (about 400 px on web): a long one jumps a control past the visible area
+    timeout: 20000

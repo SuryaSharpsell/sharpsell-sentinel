@@ -7,7 +7,7 @@ const PLATFORM_LABEL: Record<Platform, string> = { ios: "iOS", android: "Android
 const STATE_STYLE: Record<GenState, string> = {
   drafting: "bg-slate-100 text-slate-600",
   ready: "bg-sky-50 text-sky-700",
-  running: "bg-indigo-50 text-indigo-700",
+  running: "bg-brand-50 text-brand-700",
   fixing: "bg-amber-50 text-amber-800",
   passed: "bg-emerald-50 text-emerald-700",
   blocked: "bg-red-50 text-red-700",
@@ -18,9 +18,10 @@ const CAUSE_LABEL: Record<string, string> = {
   test_data: "test data",
   environment: "environment",
   lint: "lint",
+  admin_setup: "admin setup failed",
 };
 
-function StateChip({ state }: { state: GenState }) {
+export function StateChip({ state }: { state: GenState }) {
   return (
     <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium ${STATE_STYLE[state]}`}>
       {(state === "running" || state === "fixing" || state === "drafting") && <Spinner className="h-3 w-3" />}
@@ -53,7 +54,7 @@ export function GeneratedFlows({ jobId, stepsBusy }: { jobId: string; stepsBusy:
             </h3>
             <p className="text-xs text-slate-500">
               {picked} of {gen.candidates.length} automated (auto_e2e) cases picked
-              {!gen.custom_selection && ` (default: ${gen.defaults.priorities.join(", ")}, up to ${gen.defaults.max_cases})`}
+              {!gen.custom_selection && ` (default: ${gen.defaults.priorities.join(", ")}, ${gen.defaults.max_cases > 0 ? `up to ${gen.defaults.max_cases}` : "all of them"})`}
               {m && m.first_run_pass_rate_pct !== null && ` · first-run pass rate ${m.first_run_pass_rate_pct}% · ${m.fix_attempts} fix${m.fix_attempts === 1 ? "" : "es"}`}
             </p>
           </div>
@@ -61,8 +62,7 @@ export function GeneratedFlows({ jobId, stepsBusy }: { jobId: string; stepsBusy:
         </div>
         {gen.flows.length === 0 ? (
           <p className="px-4 py-6 text-sm text-slate-500">
-            No flows yet. Step 6 writes one flow per picked case after the plan is approved; step 7 then runs each one until it passes{" "}
-            {gen.defaults.passes} times in a row.
+            No flows yet. Step 6 writes one flow per picked case after the plan is approved; step 7 then runs them as a suite, one run per feature group, and fixes only what fails.
           </p>
         ) : (
           <table className="w-full min-w-[760px] text-left text-sm">
@@ -133,8 +133,9 @@ function IdsChip({ ids, unknown = [] }: { ids: CaseIds | null; unknown?: string[
 function ReviewCard({ jobId, gen, busy, onOpen }: { jobId: string; gen: Generated; busy: boolean; onOpen: (id: number) => void }) {
   const qc = useQueryClient();
   const waiting = gen.flows.filter((f) => reviewable(f) && !f.approved_at && f.state !== "passed");
-  const pending = waiting.filter((f) => !f.unknown_ids.length);
+  const pending = waiting.filter((f) => !f.unknown_ids.length && !f.missing_steps?.length);
   const madeUp = waiting.filter((f) => f.unknown_ids.length);
+  const gaps = waiting.filter((f) => !f.unknown_ids.length && f.missing_steps?.length);
   const noIds = gen.flows.filter((f) => f.state === "blocked" && f.blocked_reason === "missing_id");
   const [skip, setSkip] = useState<Set<string>>(new Set());
   const approve = useMutation({
@@ -146,6 +147,7 @@ function ReviewCard({ jobId, gen, busy, onOpen }: { jobId: string; gen: Generate
     },
   });
   if (!gen.review.required || (!waiting.length && !noIds.length)) return null;
+  const stepsWord = (s: number[]) => `step${s.length === 1 ? "" : "s"} ${s.join(", ")}`;
   const n = pending.length - skip.size;
   const toggle = (t: string) => setSkip((s) => {
     const next = new Set(s);
@@ -180,12 +182,12 @@ function ReviewCard({ jobId, gen, busy, onOpen }: { jobId: string; gen: Generate
             <li key={f.id} className="flex items-center gap-3 px-4 py-2">
               <input type="checkbox" checked={!skip.has(f.tc_id)} onChange={() => toggle(f.tc_id)} />
               <span className="min-w-0 flex-1 truncate">
-                <span className="mr-2 font-mono text-xs text-indigo-600">{f.tc_id}</span>
+                <span className="mr-2 font-mono text-xs text-brand-600">{f.tc_id}</span>
                 <span className="text-slate-800">{f.title}</span>
                 <span className="mr-2 text-xs text-slate-400"> · {f.priority}</span>
               </span>
               <IdsChip ids={f.ids} />
-              <button className="text-xs text-indigo-600 hover:underline" onClick={() => onOpen(f.id)}>View YAML</button>
+              <button className="text-xs text-brand-600 hover:underline" onClick={() => onOpen(f.id)}>View YAML</button>
             </li>
           ))}
         </ul>
@@ -200,11 +202,31 @@ function ReviewCard({ jobId, gen, busy, onOpen }: { jobId: string; gen: Generate
             {madeUp.map((f) => (
               <li key={f.id} className="flex gap-2">
                 <span className="min-w-0 flex-1 truncate">
-                  <span className="mr-2 font-mono text-indigo-600">{f.tc_id}</span>
+                  <span className="mr-2 font-mono text-brand-600">{f.tc_id}</span>
                   <span className="text-slate-700">{f.title}</span>
                   <span className="font-mono text-red-700"> · {f.unknown_ids.join(", ")}</span>
                 </span>
-                <button className="shrink-0 text-indigo-600 hover:underline" onClick={() => onOpen(f.id)}>View YAML</button>
+                <button className="shrink-0 text-brand-600 hover:underline" onClick={() => onOpen(f.id)}>View YAML</button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {gaps.length > 0 && (
+        <div className="border-t border-slate-100 bg-red-50/40 px-4 py-2.5">
+          <p className="text-xs font-medium text-red-800">
+            {gaps.length} flow{gaps.length === 1 ? "" : "s"} can't be approved: {gaps.length === 1 ? "it leaves" : "they leave"} out steps of the test case.
+            Write flows again (step 6 rewrites them), or untick the case.
+          </p>
+          <ul className="mt-1.5 max-h-48 space-y-1 overflow-y-auto text-xs">
+            {gaps.map((f) => (
+              <li key={f.id} className="flex gap-2">
+                <span className="min-w-0 flex-1 truncate">
+                  <span className="mr-2 font-mono text-brand-600">{f.tc_id}</span>
+                  <span className="text-slate-700">{f.title}</span>
+                  <span className="text-red-700"> · leaves out {stepsWord(f.missing_steps)}</span>
+                </span>
+                <button className="shrink-0 text-brand-600 hover:underline" onClick={() => onOpen(f.id)}>View YAML</button>
               </li>
             ))}
           </ul>
@@ -219,7 +241,7 @@ function ReviewCard({ jobId, gen, busy, onOpen }: { jobId: string; gen: Generate
           <ul className="mt-1.5 max-h-48 space-y-1 overflow-y-auto text-xs">
             {noIds.map((f) => (
               <li key={f.id}>
-                <span className="mr-2 font-mono text-indigo-600">{f.tc_id}</span>
+                <span className="mr-2 font-mono text-brand-600">{f.tc_id}</span>
                 <span className="text-slate-700">{f.title}</span>
                 <span className="text-red-700"> · needs: {(f.ids?.missing ?? []).map((m) => `${m.element} (${m.screen})`).join(", ") || f.last_error}</span>
               </li>
@@ -231,7 +253,7 @@ function ReviewCard({ jobId, gen, busy, onOpen }: { jobId: string; gen: Generate
   );
 }
 
-function PlatformCell({ flow, p }: { flow: GenFlow; p: Platform }) {
+export function PlatformCell({ flow, p }: { flow: GenFlow; p: Platform }) {
   const r = flow.platform_results[p];
   if (!flow.platforms.includes(p)) return <span className="text-slate-300">n/a</span>;
   if (!r) return <span className="text-slate-300">–</span>;
@@ -240,7 +262,7 @@ function PlatformCell({ flow, p }: { flow: GenFlow; p: Platform }) {
 }
 
 // ---------------------------------------------------------------- step 5
-function IdsCard({ jobId }: { jobId: string }) {
+export function IdsCard({ jobId }: { jobId: string }) {
   const qc = useQueryClient();
   const { data } = useQuery({ queryKey: ["ids", jobId], queryFn: () => api.ids(jobId) });
   const [show, setShow] = useState(false);
@@ -282,7 +304,7 @@ function IdsCard({ jobId }: { jobId: string }) {
           ) : (
             <p className="text-xs text-slate-500">
               Code searched: <span className="font-mono">{data.code_path || "whole app repo"}</span>{" "}
-              <button className="text-indigo-600 hover:underline" onClick={() => setEditing(true)}>change</button>
+              <button className="text-brand-600 hover:underline" onClick={() => setEditing(true)}>change</button>
               {data.code_path_from === "config" && " (from config.toml)"} · used the next time step 5 runs
             </p>
           )}
@@ -359,7 +381,7 @@ commwiz_share_recipient_continue,Confirm Recipient,Continue button
 commwiz_share_recent_recipient_{index},Select Recipient,Recent recipient row`}</pre>
       <p className="font-medium text-slate-700">JSON, or plain text with one ID per line</p>
       <pre className="overflow-x-auto rounded bg-white p-2 font-mono text-[11px]">{`[{"semantics_id": "commwiz_share_recipient_continue", "screen": "Confirm Recipient", "element": "Continue button"}]`}</pre>
-      <a className="text-indigo-600 hover:underline" href={api.idTemplateUrl}>Download a CSV template</a>
+      <a className="text-brand-600 hover:underline" href={api.idTemplateUrl}>Download a CSV template</a>
     </div>
   );
 }
@@ -426,10 +448,10 @@ function FlowPanel({ flowId, onClose }: { flowId: number; onClose: () => void })
                 <ul className="space-y-1 text-xs">
                   {f.runs.map((r) => (
                     <li key={r.id} className="flex gap-2">
-                      <span className={r.status === "passed" ? "text-emerald-600" : r.status === "running" ? "text-indigo-600" : "text-red-600"}>
+                      <span className={r.status === "passed" ? "text-emerald-600" : r.status === "running" ? "text-brand-600" : "text-red-600"}>
                         {r.status === "passed" ? "✓" : r.status === "running" ? "…" : "✗"}
                       </span>
-                      <span className="text-slate-700">Run {r.id} · {PLATFORM_LABEL[r.platform]} · {r.source === "s7_verify" ? "step 7" : r.source === "s8_run" ? "step 8" : "manual"}</span>
+                      <span className="text-slate-700">Run {r.id} · {PLATFORM_LABEL[r.platform]} · {r.source === "s7_suite" || r.source === "s8_run" ? "suite run" : r.source === "s7_verify" ? "re-run on its own" : "manual"}</span>
                       {r.started_at && <span className="text-slate-400">{timeAgo(r.started_at)}</span>}
                     </li>
                   ))}
@@ -440,7 +462,7 @@ function FlowPanel({ flowId, onClose }: { flowId: number; onClose: () => void })
           </div>
         )}
         <p className="border-t border-slate-100 px-5 py-2 text-xs text-slate-500">
-          Read-only in v1. Passed flows are committed to the testpilot/ branch in step 9.
+          Read-only in v1. Passed flows are committed to the testpilot/ branch in step 8 (Report).
         </p>
       </aside>
     </div>
@@ -448,7 +470,7 @@ function FlowPanel({ flowId, onClose }: { flowId: number; onClose: () => void })
 }
 
 // ---------------------------------------------------------------- which cases get flows
-function CasePicker({ jobId, busy, onClose }: { jobId: string; busy: boolean; onClose: () => void }) {
+export function CasePicker({ jobId, busy, onClose }: { jobId: string; busy: boolean; onClose: () => void }) {
   const qc = useQueryClient();
   const { data: gen } = useQuery({ queryKey: ["generated", jobId], queryFn: () => api.generated(jobId) });
   const [sel, setSel] = useState<Set<string> | null>(null);

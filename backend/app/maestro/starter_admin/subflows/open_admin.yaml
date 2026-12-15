@@ -1,0 +1,24 @@
+# Opens the admin panel and logs in when needed. Ends on the home screen.
+# Needs a panel build with the #e2e=1 switch: without it Maestro sees an empty page.
+appId: ${APP_ID}
+---
+- launchApp:
+    stopApp: false
+# The panel loads (splash) before it shows the login or home screen. Retried: while a Flutter web page is still
+# loading, Maestro sometimes can't read it ("Could not retrieve hierarchy").
+- retry:
+    maxRetries: 3
+    commands:
+      - extendedWaitUntil:
+          visible:
+            id: "admin_login_submit|admin_home"
+          timeout: 60000
+- runFlow:
+    when:
+      visible:
+        id: admin_login_submit
+    file: login.yaml
+- extendedWaitUntil:
+    visible:
+      id: admin_home
+    timeout: 60000

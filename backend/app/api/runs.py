@@ -15,7 +15,7 @@ from app.api.jobs import _get_job, _save_upload
 from app.config import get_settings
 from app.db import session
 from app.db.models import Flow, Input, Run, RunResult
-from app.maestro import devices, lint
+from app.maestro import admin_setup, devices, lint
 from app.maestro.flows import list_flows
 from app.maestro.workspace import suite_root
 from app.events import bus
@@ -34,6 +34,9 @@ def run_out(r: Run, results: list[RunResult] | None = None) -> dict:
         d[k] = d[k].isoformat() if d[k] else None
     d["has_evidence"] = bool(r.report_dir and (Path(r.report_dir) / "evidence.html").exists())
     d["active"] = runs.is_active(r.id)
+    d["admin"] = json.loads(d.pop("admin_json", "") or "null")
+    if d["admin"]:
+        d["admin"]["has_evidence"] = bool(r.report_dir and (Path(r.report_dir) / "admin" / "evidence.html").exists())
     if results is not None:
         d["results"] = [{
             **x.model_dump(exclude={"screenshot_path", "evidence_dir"}),
@@ -66,9 +69,10 @@ def boot_device(body: dict):
 
 @router.get("/jobs/{job_id}/flows")
 def get_flows(job_id: str):
-    _get_job(job_id)
-    suite = get_settings().maestro_dir
-    flows = list_flows(suite)
+    st = get_settings().for_app(_get_job(job_id).app)
+    web_only = st.is_web_app(_get_job(job_id).app)  # the admin panel: only the flows this job wrote, on web
+    suite = st.suite_source
+    flows = [] if web_only else list_flows(suite)
     # last result per flow and platform, from this job's runs
     with session() as s:
         rows = s.exec(
@@ -81,7 +85,8 @@ def get_flows(job_id: str):
     for f in flows:
         f["results"] = last.get(f["stem"], {})
         f["priority"] = min((plan[t][0] for t in f["tc_ids"] if t in plan), default=None)
-    return {"suite": str(suite), "exists": suite.is_dir(), "flows": flows, "job_flows": job_flows(job_id, plan, last)}
+    return {"suite": str(suite), "exists": suite.is_dir(), "flows": flows, "job_flows": job_flows(job_id, plan, last),
+            "web_only": web_only}
 
 
 def _plan_cases(job_id: str) -> dict[str, tuple[str, str]]:
@@ -100,7 +105,7 @@ def job_flows(job_id: str, plan: dict[str, tuple[str, str]], last: dict[str, dic
     return [{"tc_id": f.tc_id, "title": plan.get(f.tc_id, ("", ""))[1], "priority": plan.get(f.tc_id, (None,))[0],
              "state": f.state, "blocked_reason": f.blocked_reason, "file": f.path,
              "web_file": f.web_path if f.web_path and (root / f.web_path).exists() else None,
-             "tags": _tags(root / f.path), "results": last.get(Path(f.path).stem, {})}
+             "tags": _tags(root / f.path), "admin": admin_setup.flow_lines(root, f.path), "results": last.get(Path(f.path).stem, {})}
             for f in rows if (root / f.path).exists()]
 
 
@@ -127,10 +132,18 @@ async def start_run(job_id: str, body: dict):
     platform = body.get("platform")
     if platform not in ("ios", "android", "web"):
         raise HTTPException(400, "platform must be ios, android or web")
+    st = get_settings().for_app(job.app)
+    if st.is_web_app(job.app):
+        if platform != "web":
+            raise HTTPException(400, f"{st.apps[job.app].label} runs on web only")
+        if body.get("source") != "job":
+            raise HTTPException(400, f"{st.apps[job.app].label}: run the flows this job wrote")
+        if missing := st.missing_login():
+            raise HTTPException(400, f"{' and '.join(missing)} not set, so no flow can log in. Add the test account to .env and restart Test Pilot.")
     if not maestro_bin():
         raise HTTPException(400, "Maestro CLI not found. Install it: curl -Ls https://get.maestro.mobile.dev | bash")
-    if not get_settings().maestro_dir.is_dir():
-        raise HTTPException(400, f"Maestro suite not found at {get_settings().maestro_dir}. Check app_repo_path in config.toml.")
+    if not st.is_web_app(job.app) and not st.maestro_dir.is_dir():
+        raise HTTPException(400, f"Maestro suite not found at {st.maestro_dir}. Check app_repo_path in config.toml.")
     device_id = body.get("device_id") or ("chromium" if platform == "web" else "")
     devs = {d["id"]: d for d in devices.list_devices()}
     dev = devs.get(device_id)
@@ -149,20 +162,33 @@ async def start_run(job_id: str, body: dict):
         if missing := [f for f in flows if not (root / f).is_file()]:
             raise HTTPException(400, f"Not in this job's flows: {', '.join(missing[:3])}")
         suite_dir = str(root)
-    run = Run(
+    root = Path(suite_dir) if suite_dir else st.maestro_dir
+    batches = [flows]  # one run per set of admin settings the picked flows need, normal values first
+    if flows and not st.is_web_app(job.app):
+        if why := admin_setup.check_files(job_id, root, flows, st):
+            raise HTTPException(400, why)
+        batches = [files for _, files in admin_setup.grouped(root, flows, st)]
+    made = [Run(
         job_id=job_id, platform=platform, device_id=device_id, device_name=dev["name"],
-        flows_json=json.dumps(flows), include_tags=",".join(body.get("include_tags") or []),
+        flows_json=json.dumps(files), include_tags=",".join(body.get("include_tags") or []),
         exclude_tags=",".join(body.get("exclude_tags") or []),
         app_id=(body.get("app_id") or app_id_for(job, platform)) if platform != "web" else "",
         install_build=bool(body.get("install_build", True)), headless=bool(body.get("headless", False)),
         suite_dir=suite_dir,
-    )
+    ) for files in batches]
+    return start_all(made)
+
+
+def start_all(made: list[Run]) -> dict:
+    """Starts the runs; on one device they follow each other. The first one, with the IDs of all in `also`."""
     with session() as s:
-        s.add(run)
-        s.commit()
-        s.refresh(run)
-    runs.start(run.id)
-    return run_out(run)
+        for r in made:  # one by one: their IDs follow their order
+            s.add(r)
+            s.commit()
+            s.refresh(r)
+    for r in made:
+        runs.start(r.id)
+    return {**run_out(made[0]), "also": [r.id for r in made[1:]]}
 
 
 @router.get("/jobs/{job_id}/runs")
@@ -232,6 +258,8 @@ def job_builds(job_id: str):
 async def add_build(job_id: str, file: UploadFile = File(...)):
     """Adds or replaces the job's APK or iOS simulator .app (zipped) without re-running step 1."""
     job = _get_job(job_id)
+    if get_settings().is_web_app(job.app):
+        raise HTTPException(400, f"{get_settings().apps[job.app].label} is tested by its web URL, so it takes no APK or iOS build")
     name = (file.filename or "").lower()
     kind = "apk" if name.endswith(".apk") else "ios_app" if name.endswith((".zip", ".ipa")) else None
     if not kind:

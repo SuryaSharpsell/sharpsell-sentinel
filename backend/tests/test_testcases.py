@@ -450,7 +450,7 @@ def test_local_review_pass_applies_the_rubric(client, monkeypatch):
     from pathlib import Path
     d = Path(tempfile.mkdtemp())
     ctx = SimpleNamespace(job_id=None, step_key="s3_plan", job_dir=d, log=lambda *a, **k: None, progress=lambda *a: None,
-                          check_cancel=lambda: None, artifacts_dir=lambda sub=None: d / "artifacts" / (sub or ""))
+                          check_cancel=lambda: None, app_note=lambda: "", artifacts_dir=lambda sub=None: d / "artifacts" / (sub or ""))
     out = s3_plan._review(ctx, cases, reqs)
     by = {c.title: c for c in out}
     assert by["Message is delivered on WhatsApp"].type == "auto_stubbed"
@@ -498,3 +498,34 @@ def test_job_from_test_cases_keeps_them_groups_them_and_suggests_missing(client,
     # the group can be edited before approving
     r = client.patch(f"/api/testcases/{by['CW-13']['id']}", json={"group": "conversation  screens"})
     assert r.status_code == 200 and r.json()["group"] == "Conversation screens"
+
+
+def test_cases_a_reply_leaves_out_are_asked_again_and_never_saved_without_a_type(client, tmp_path, monkeypatch):
+    from app.agents import fake
+    from app.engine.steps.s3_plan import UNSORTED
+    from tests.test_runs import FIGMA
+
+    real = fake._cases_as_plan
+
+    def forgetful(user: str) -> dict:  # like a small local model: the batch reply skips cases
+        out = real(user)
+        first_pass = "Test cases to prepare (" in user
+        out["cases"] = [c for c in out["cases"] if c["from_uploaded"] != "CW-13" and not (first_pass and c["from_uploaded"] == "CW-12")]
+        return out
+
+    monkeypatch.setattr(fake, "_cases_as_plan", forgetful)
+    sheet = tmp_path / "cases.csv"
+    sheet.write_text("ID,Title,Module,Steps,Expected,Priority\n"
+                     "CW-11,Open the share sheet,share flow,Open share,Sheet shows,P0\n"
+                     "CW-12,Share a poster to a recent recipient,share flow,Open share > Pick recent,Confirm Recipient opens,P0\n"
+                     "CW-13,Open a conversation,Conversation screen,Open chats > Tap a chat,Messages show,P1\n")
+    data = {"name": "Forgetful model", "feature_key": "CW", "app": "standalone", "environment": "uat",
+            "figma_links": FIGMA, "web_url": "https://dev.example.com", "source": "testcases"}
+    r = client.post("/api/jobs", data=data, files={"testcases": ("cases.csv", sheet.open("rb"), "text/csv")})
+    job = wait_for(client, r.json()["id"])
+    plan = {c["tc_id"]: c for c in client.get(f"/api/jobs/{job['id']}/testcases").json()["cases"]}
+    assert plan["CW-12"]["type"] and plan["CW-12"]["reason"] != UNSORTED  # asked again: prepared
+    assert plan["CW-13"]["type"] == "manual_assisted" and plan["CW-13"]["reason"] == UNSORTED  # still left out: flagged
+    assert all(c["type"] for c in plan.values())
+    msgs = [e["message"] for e in client.get(f"/api/jobs/{job["id"]}/events?after=0").json()]
+    assert any("1 case(s) still unsorted" in m and "CW-13" in m for m in msgs)

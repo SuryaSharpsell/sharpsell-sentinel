@@ -7,13 +7,13 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, HTTPException
 from sqlmodel import select
 
-from app.api.runs import run_out
+from app.api.runs import run_out, start_all
 from app.config import get_settings
 from app.db import session
 from app.db.models import Run
 from app.gitops import GitError, commit_to_branch
-from app.maestro import devices, library
-from app.maestro.runner import app_id_for, maestro_bin, runs
+from app.maestro import admin_setup, devices, library
+from app.maestro.runner import app_id_for, maestro_bin
 
 router = APIRouter(prefix="/api")
 BRANCH = "testpilot/suite"
@@ -56,16 +56,23 @@ async def run_suite(body: dict):
     if not files:
         raise HTTPException(400, "No flows to run for this platform in the picked group(s)")
     job = library.suite_job()
-    run = Run(job_id=job.id, platform=platform, device_id=device_id, device_name=dev["name"],
-              flows_json=json.dumps(files), app_id=(body.get("app_id") or app_id_for(job, platform)) if platform != "web" else "",
+    # flows with other admin settings than the normal ones run apart; the panel is the one of the jobs they came from
+    root, url = library.root(), None
+    needy = [f["job_id"] for g in idx["groups"] for f in g["flows"]
+             if {f["file"], f["web_file"]} & set(files) and admin_setup.flow_lines(root, f["file"])]
+    if needy:
+        urls = {admin_setup.norm_url(u): u for j in needy if (u := admin_setup.job_url(j))}
+        if len(urls) > 1:
+            raise HTTPException(400, "The picked groups set up different admin panels. Run them one at a time.")
+        url = next(iter(urls.values()), None)
+        if why := admin_setup.check_files(job.id, root, files, url=url):
+            raise HTTPException(400, why)
+    made = [Run(job_id=job.id, platform=platform, device_id=device_id, device_name=dev["name"],
+              flows_json=json.dumps(part), app_id=(body.get("app_id") or app_id_for(job, platform)) if platform != "web" else "",
               install_build=False, headless=bool(body.get("headless", False)), suite_dir=str(library.root()),
-              include_tags=",".join(body.get("include_tags") or []), source="suite")
-    with session() as s:
-        s.add(run)
-        s.commit()
-        s.refresh(run)
-    runs.start(run.id)
-    return run_out(run)
+              include_tags=",".join(body.get("include_tags") or []), source="suite",
+              admin_url=url) for _, part in admin_setup.grouped(root, files)]
+    return start_all(made)
 
 
 @router.get("/suite/runs")

@@ -10,7 +10,7 @@ import { Empty, ErrorNote, Spinner } from "../components/ui";
 type Filters = { q: string; priority: string; type: string; req: string; group: string };
 const NO_FILTERS: Filters = { q: "", priority: "", type: "", req: "", group: "" };
 
-export default function JobTestCases({ job }: { job: Job }) {
+export default function JobTestCases({ job, onOpenFlow }: { job: Job; onOpenFlow?: (path: string) => void }) {
   const jobId = job.id;
   const qc = useQueryClient();
   const [version, setVersion] = useState("latest");
@@ -30,6 +30,15 @@ export default function JobTestCases({ job }: { job: Job }) {
     qc.invalidateQueries({ queryKey: ["job", jobId] });
   };
   const approve = useMutation({ mutationFn: () => api.approve(jobId), onSuccess: (r) => (setNotice({ text: `${r.version.label} approved${r.resumed ? ". The pipeline moves on." : "."}` }), refresh()) });
+  const setPriority = useMutation({
+    mutationFn: ({ c, priority }: { c: TestCase; priority: string }) => api.editCase(c.id, { priority }),
+    onSuccess: (c, { priority }) => {
+      setNotice({ text: `${c.tc_id} is now ${priority}${v?.approved_at ? ". The plan stays approved (only the priority changed)" : ""}. Its flow's YAML tag follows.` });
+      setVersion("latest");
+      refresh();
+    },
+    onError: (e) => setNotice({ text: e instanceof Error ? e.message : String(e) }),
+  });
   const regenerate = useMutation({ mutationFn: () => api.retry(jobId, "s3_plan"), onSuccess: () => (setNotice({ text: "Writing a new AI plan. It is saved as a new version." }), refresh()) });
   const upload = useMutation({
     mutationFn: (f: File) => api.uploadCases(jobId, f),
@@ -96,7 +105,7 @@ export default function JobTestCases({ job }: { job: Job }) {
   const cov = plan.coverage;
   const open = selected === "new" ? null : cases.find((c) => c.id === selected) ?? null;
   const lockNote = v.locked
-    ? `${v.label} is ${v.source === "uploaded" ? "your uploaded file" : "approved"}, so saving creates v${(latest?.version_no ?? v.version_no) + 1}.`
+    ? `${v.label} is ${v.source === "uploaded" ? "your uploaded file" : "approved"}, so saving creates v${(latest?.version_no ?? v.version_no) + 1}${v.approved_at ? " (still approved if only the priority changed; otherwise approve it again)" : ""}.`
     : undefined;
   const defaultCompare = () => {
     const sorted = [...versions].sort((a, b) => a.version_no - b.version_no);
@@ -114,14 +123,14 @@ export default function JobTestCases({ job }: { job: Job }) {
         </div>
       )}
       {writing && (
-        <div className="flex items-center gap-2 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-900">
+        <div className="flex items-center gap-2 rounded-xl border border-brand-200 bg-brand-50 px-4 py-3 text-sm text-brand-900">
           <Spinner className="h-4 w-4" /> Writing a new AI plan. Editing is paused until it's saved.
         </div>
       )}
       {!isLatest && latest && (
         <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-sm text-slate-700">
           You are looking at {v.label}. Only the latest version ({latest.label}) can be edited.{" "}
-          <button className="font-medium text-indigo-600 hover:underline" onClick={() => setVersion("latest")}>Go to {latest.label}</button>
+          <button className="font-medium text-brand-600 hover:underline" onClick={() => setVersion("latest")}>Go to {latest.label}</button>
         </div>
       )}
       {notice && (
@@ -201,7 +210,7 @@ export default function JobTestCases({ job }: { job: Job }) {
       {/* Stats */}
       <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm text-slate-600">
         <span><b className="text-slate-900">{cases.length}</b> cases</span>
-        <span><b className="text-indigo-700">{nAuto}</b> automated</span>
+        <span><b className="text-brand-700">{nAuto}</b> automated</span>
         <span><b className="text-amber-700">{nManual}</b> manual</span>
         {cov.requirements > 0 &&
           (cov.uncovered.length ? (
@@ -241,7 +250,7 @@ export default function JobTestCases({ job }: { job: Job }) {
           </select>
         )}
         {JSON.stringify(filters) !== JSON.stringify(NO_FILTERS) && (
-          <button className="text-sm text-indigo-600 hover:underline" onClick={() => setFilters(NO_FILTERS)}>Clear</button>
+          <button className="text-sm text-brand-600 hover:underline" onClick={() => setFilters(NO_FILTERS)}>Clear</button>
         )}
         <span className="text-xs text-slate-400">{shown.length} shown</span>
         {isLatest && (
@@ -250,7 +259,11 @@ export default function JobTestCases({ job }: { job: Job }) {
       </div>
 
       {shown.length ? (
-        <TestCaseTable cases={shown} approved={!!v.approved_at} selected={typeof selected === "number" ? selected : null} onSelect={setSelected} />
+        <TestCaseTable
+          cases={shown} approved={!!v.approved_at} selected={typeof selected === "number" ? selected : null} onSelect={setSelected}
+          onPriority={isLatest && !writing ? (c, priority) => setPriority.mutate({ c, priority }) : undefined}
+          savingId={setPriority.isPending ? setPriority.variables?.c.id : null}
+        />
       ) : (
         <Empty title="No cases match">Change or clear the filters.</Empty>
       )}
@@ -264,6 +277,7 @@ export default function JobTestCases({ job }: { job: Job }) {
           requirements={requirements}
           groups={groups}
           onClose={() => setSelected(null)}
+          onOpenFlow={onOpenFlow}
           onSaved={(c: TestCase | null, message) => {
             setNotice({ text: lockNote && c ? `${message} in a new version` : message });
             setVersion("latest");

@@ -1,0 +1,18 @@
+# From anywhere in the panel (logged in) to Company Settings > Share Config, loaded.
+# Opens the page by URL, with #e2e=1 again: the panel forgets the switch after a page load.
+# Retried as a whole: while a Flutter web page is changing, Maestro sometimes can't read it.
+appId: ${APP_ID}
+---
+- retry:
+    maxRetries: 3
+    commands:
+      - runFlow:
+          when:
+            notVisible:
+              id: admin_share_config_screen
+          commands:
+            - openLink: ${APP_ID.split('#')[0] + '/share-config#e2e=1'}
+      - extendedWaitUntil:
+          visible:
+            id: admin_share_config_screen
+          timeout: 40000

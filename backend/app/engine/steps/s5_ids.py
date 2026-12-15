@@ -61,9 +61,10 @@ def uploaded_ids(job_id: str) -> list[semantics.SemanticsId]:
 def app_ids(job_id: str, settings=None) -> list[semantics.SemanticsId]:
     """Every semantics ID the app has: the feature's code folder (when the app repo is here) plus the uploaded
     list. Flows may use only these; Test Pilot never makes one up."""
-    settings = settings or get_settings()
     with session() as s:
         job = s.get(Job, job_id)
+    settings = settings or get_settings()
+    settings = settings.for_app(job.app) if job else settings
     repo, folder = settings.app_repo_path, _folder(job, settings) if job else ""
     code: list[semantics.SemanticsId] = []
     if repo.is_dir():
@@ -137,6 +138,7 @@ def _run(ctx: StepContext) -> StepResult:
         ctx.log(f"Uploaded ID list: {len(uploaded)} IDs ({len(extra)} not in the code)")
 
     context = "\n\n".join(x for x in [
+        ctx.app_note(),
         f"Feature: {ctx.job.name} (key {ctx.job.feature_key}).",
         _screens_context(ctx.job_id),
         "Semantics IDs in the app (code and uploaded list):\n" + (_ids_block(ids) or "(none)"),
@@ -153,6 +155,20 @@ def _run(ctx: StepContext) -> StepResult:
                        cache=cache_file(cache_dir, "s5_ids", "write", user, ctx.job_id))
         for ce in out.cases:
             if ce.tc_id in {c["tc_id"] for c in batch} and ce.elements:
+                found[ce.tc_id] = ce.elements
+    # A model (local ones especially) may skip cases in a batch: ask again for those, two at a time.
+    left = [c for c in cases if c["tc_id"] not in found]
+    if left:
+        ctx.log(f"The AI listed no elements for {len(left)} case(s); asking again: {', '.join(c['tc_id'] for c in left[:10])}")
+    for k in range(0, len(left), 2):
+        ctx.check_cancel()
+        part = left[k : k + 2]
+        user = f"{context}\n\nTest cases:\n\n" + "\n\n".join(_case_block(c) for c in part)
+        out = ask_json(job_id=ctx.job_id, step_key=ctx.step_key, model_kind="write", prompt="s5_ids", user=user,
+                       schema=IdsOut, max_tokens=MAX_TOKENS, raw_dir=ctx.artifacts_dir("ai"),
+                       cache=cache_file(cache_dir, "s5_ids", "write", user, ctx.job_id))
+        for ce in out.cases:
+            if ce.tc_id in {c["tc_id"] for c in part} and ce.elements:
                 found[ce.tc_id] = ce.elements
     missing_cases = [c["tc_id"] for c in cases if c["tc_id"] not in found]
     if missing_cases:

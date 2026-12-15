@@ -220,7 +220,7 @@ export function DiffView({
                     {Object.entries(d.coverage.by_requirement).map(([req, v]) => (
                       <tr key={req} className="align-top">
                         <td className="px-3 py-2">
-                          <span className="font-mono text-xs text-indigo-700">{req}</span>
+                          <span className="font-mono text-xs text-brand-700">{req}</span>
                           <span className="ml-2 text-slate-700">{reqTitle(req)}</span>
                         </td>
                         <td className={`px-3 py-2 font-mono text-xs ${v.from.length ? "text-slate-600" : "text-red-600"}`}>{v.from.join(", ") || "none"}</td>

@@ -66,12 +66,12 @@ fast = "qwen3:30b"
 [flows]
 code_path = ""            # app-repo folder with the feature's code, e.g. "sharpsell/lib/smartsell/features/commwiz/share_flow" ("" = whole repo)
 priorities = ["P0"]       # which approved auto_e2e cases get flows by default (change the pick on the Flows tab)
-max_cases = 10            # at most this many by default; each flow is run 3+ times per platform in step 7
+max_cases = 0             # 0: every case of those priorities; a number caps it (each flow runs 3+ times per platform in step 7)
 tries = 5                 # step 7: failed runs (each followed by an AI fix) before a platform is blocked
-passes = 3                # step 7: passes in a row that make a flow "passed"
+passes = 2                # step 7: suite runs in a row a flow must pass to count as "passed"
 review = true            # step 7 waits until you approve the flows step 6 wrote (Flows tab > Approve flows)
 
-# The two apps under test. `ids` = app IDs / bundle IDs a build may have.
+# The apps under test. `ids` = app IDs / bundle IDs a build may have.
 # A build whose ID is not listed only gives a warning; add the ID here if it is correct.
 [apps.common]
 label = "Common app"
@@ -87,3 +87,14 @@ path = "companies/sharpsell-test"
 environments = ["uat", "prod"]
 ids = ["com.sharpsell.salesdemo", "com.sharpsell.sharpsellapp.dev"]
 run_app_ids = { ios = "com.sharpsell.sharpsellapp.dev", android = "com.sharpsell.salesdemo" }
+
+# The admin panel: a separate Flutter web app, tested by its web URL only (no APK or iOS build).
+[apps.admin]
+label = "Admin web app"
+kind = "web"
+environments = ["dev", "uat"]
+repo_path = "../sharpsell-admin-panel"  # its own repo (relative to this file, or absolute): step 5 reads its semantics IDs, step 9 commits flows there
+code_path = ""                # folder in that repo step 5 searches for IDs ("" = the whole repo)
+base_branch = "origin/main"   # step 9 starts testpilot/<feature> from here ("" = the repo's current HEAD)
+# The admin test account: flows read LOGIN_EMAIL / LOGIN_OTP, which come from these variables in .env for admin jobs
+login_env = { LOGIN_EMAIL = "ADMIN_LOGIN_EMAIL", LOGIN_OTP = "ADMIN_LOGIN_OTP" }

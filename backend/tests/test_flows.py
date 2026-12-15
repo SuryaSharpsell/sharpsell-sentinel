@@ -182,17 +182,25 @@ def test_steps_5_to_9_write_verify_fix_and_commit_flows(client, sample_pdf, monk
     tpl = next(f for f in written.values() if fake.flaky(f["title"]))
     plain = next(f for f in written.values() if not fake.flaky(f["title"]))
     assert tpl["attempts"] == 1 and plain["attempts"] == 0
-    assert tpl["platform_results"]["web"] == {**tpl["platform_results"]["web"], "status": "passed", "passes": 3, "tries": 1}
+    assert tpl["platform_results"]["web"] == {**tpl["platform_results"]["web"], "status": "passed", "passes": 2, "tries": 1}
     detail = client.get(f"/api/generated-flows/{tpl['id']}").json()
     assert detail["yaml"].startswith("# What it checks") and "FAKE_FAIL" not in detail["yaml"]
     assert "runFlow: ../" in detail["web_yaml"] and "e2e=1" in detail["web_yaml"]
-    assert [r["status"] for r in reversed(detail["runs"])][:4] == ["failed", "passed", "passed", "passed"]
+    # Step 7: one suite run per feature group (the report's run); the template flow failed there, failed again on
+    # its own, was fixed, and then had to pass twice on its own
+    assert [r["status"] for r in reversed(detail["runs"])][:4] == ["failed", "failed", "passed", "passed"]
     assert gen["metrics"]["fix_attempts"] == 1 and gen["metrics"]["first_run_pass_rate_pct"] == round(
         100 * (len(written) - 1) / len(written))
-    assert "first-run pass" in steps["s7_verify"]["summary"]
+    assert "passed in the suite run" in steps["s7_verify"]["summary"]
+    runs7 = sorted((r for r in client.get(f"/api/jobs/{job_id}/runs").json() if r["source"] in ("s7_suite", "s7_verify")),
+                   key=lambda r: r["id"])
+    groups = {f["path"].split("/")[0] for f in written.values()}
+    suite = [r for r in runs7 if r["source"] == "s7_suite"]
+    assert len(suite) == len(groups) and sorted(f for r in suite for f in r["flows"]) == sorted(f["web_path"] for f in written.values())
+    assert [r["flows"] for r in runs7 if r["source"] == "s7_verify"] == [[tpl["web_path"]]] * 3  # only the failure re-ran
 
-    # Step 8 runs the passed flows from the draft suite; step 9 commits them with the catalog
-    assert steps["s8_run"]["summary"] == f"web {len(written)}/{len(written)} passed"
+    # Step 9 reports the suite run (before the fix) and commits the flows with the catalog
+    assert steps["s9_report"]["summary"].endswith(f"web {len(written) - 1}/{len(written)}")
     repo = get_settings().app_repo_path
     git = lambda *a: subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True).stdout.strip()  # noqa: E731
     tree = git("ls-tree", "-r", "--name-only", "testpilot/share-flow-v2")
@@ -574,3 +582,690 @@ def test_shared_suite_groups_runs_and_commits(client, sample_pdf):
                           capture_output=True, text=True).stdout
     assert out["branch"] == "testpilot/suite" and "Maestro/testpilot_suite.yaml" in tree
     assert f"Maestro/{flows[tpl['tc_id']]['path']}" in tree and "Maestro/templates/_suite.yaml" in tree
+
+
+def test_delete_job_removes_rows_files_worktree_and_suite_flows_but_keeps_its_branch(client, sample_pdf):
+    """A finished job is deleted with everything it made except its local branch; a running one can't be."""
+    from app.config import get_settings
+
+    job_id = make_job(client, sample_pdf)
+    wait_for(client, job_id)
+    client.post(f"/api/jobs/{job_id}/testcases/approve")
+    wait_for(client, job_id)
+    client.put(f"/api/jobs/{job_id}/generated/selection",
+               json={"tc_ids": [c["tc_id"] for c in client.get(f"/api/jobs/{job_id}/generated").json()["candidates"]]})
+    client.post(f"/api/jobs/{job_id}/steps/s6_write_flows/retry")
+    job = wait_for(client, job_id)
+    assert job["status"] == "done", [(s["key"], s["error"]) for s in job["steps"] if s["error"]]
+    st = get_settings()
+    assert any(f["job_id"] == job_id for g in client.get("/api/suite").json()["groups"] for f in g["flows"])
+
+    pre = client.get(f"/api/jobs/{job_id}/delete").json()
+    assert pre["blocked"] is None and pre["flows"] > 0 and pre["suite_flows"] > 0 and pre["runs"] > 0
+    branch = pre["branch"]
+    assert branch and branch.startswith("testpilot/") and pre["worktree"]
+
+    out = client.delete(f"/api/jobs/{job_id}")
+    assert out.status_code == 200, out.text
+    assert client.get(f"/api/jobs/{job_id}").status_code == 404
+    assert job_id not in [j["id"] for j in client.get("/api/jobs").json()]
+    assert not (st.data_dir / "jobs" / job_id).exists() and not (st.data_dir / "worktrees" / job_id).exists()
+    assert not any(f["job_id"] == job_id for g in client.get("/api/suite").json()["groups"] for f in g["flows"])
+    repo = st.app_repo_path
+    assert subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"]).returncode == 0
+    assert str(st.data_dir / "worktrees" / job_id) not in subprocess.run(
+        ["git", "-C", str(repo), "worktree", "list"], capture_output=True, text=True).stdout
+    with sqlite3.connect(st.data_dir / "testpilot.db") as db:
+        for table in ("jobstep", "event", "flow", "run", "testcaseversion", "input", "llmcall"):
+            assert db.execute(f"select count(*) from {table} where job_id = ?", (job_id,)).fetchone()[0] == 0, table
+
+    assert client.delete(f"/api/jobs/{job_id}").status_code == 404
+    assert client.delete("/api/jobs/suite").status_code == 400
+
+
+def test_delete_job_refuses_while_a_step_is_working(client, monkeypatch):
+    from app.engine.steps import stubs
+
+    monkeypatch.setattr(stubs, "DRY_RUN_DELAY", 0.5)
+    job_id = client.post("/api/jobs", data={"name": "Busy", "app": "common", "environment": "dev", "dry_run": "true"}).json()["id"]
+    r = client.delete(f"/api/jobs/{job_id}")
+    assert r.status_code == 409 and "Cancel the job first" in r.json()["detail"]
+    assert client.get(f"/api/jobs/{job_id}/delete").json()["blocked"]
+    client.post(f"/api/jobs/{job_id}/cancel")
+    wait_for(client, job_id)
+    assert client.delete(f"/api/jobs/{job_id}").status_code == 200
+
+
+def test_readable_flow_steps_nest_bodies_keep_comments_and_mark_ids():
+    from app.maestro import readable
+
+    text = """# What it checks: the name stays editable
+appId: ${APP_ID}
+name: "TC-1: name"
+tags:
+  - sends-message
+---
+- runFlow: subflows/start.yaml   # reach the entry screen
+- extendedWaitUntil:
+    visible:
+      id: form
+    timeout: 15000
+# Maestro can't type here, so skip
+- assertNotVisible:
+    id: change_recipient
+- runFlow:
+    when:
+      true: ${maestro.platform != 'web'}
+    commands:
+      # phone only
+      - tapOn: "Share"
+      - inputText: "9"
+- takeScreenshot: tc_1
+"""
+    r = readable.read(text)
+    assert r["error"] is None
+    assert r["header"]["tags"] == ["sends-message"] and r["header"]["about"] == "What it checks: the name stays editable"
+    s = r["steps"]
+    assert [x["kind"] for x in s] == ["flow", "wait", "note", "check", "flow", "evidence"]
+    assert s[0]["file"] == "subflows/start.yaml" and s[0]["note"] == "reach the entry screen" and s[0]["line"] == 7
+    assert s[1]["text"] == "Wait up to 15s for [[form]] to appear"
+    assert s[2]["text"] == "Maestro can't type here, so skip"
+    assert s[3]["text"] == "Check [[change_recipient]] is NOT shown"
+    assert s[4]["text"] == "If not on web, do these steps"
+    assert [c["text"] for c in s[4]["children"]] == ["phone only", 'Tap text "Share"', 'Type "9"']
+    assert readable.ids_in(s) == ["form", "change_recipient"]
+    assert readable.resolve("grp/subflows/start.yaml", "../../subflows/open.yaml") == "subflows/open.yaml"
+    assert readable.read("---\n- tapOn: [\n")["error"]
+
+
+def test_flows_tab_shows_the_suite_tree_a_flow_beside_its_case_and_approves_one_at_a_time(client, sample_pdf, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "flows_review", True)
+    job_id = make_job(client, sample_pdf)
+    wait_for(client, job_id)
+    add_template_case(client, job_id)
+    client.post(f"/api/jobs/{job_id}/testcases/approve")
+    wait_for(client, job_id)
+    client.put(f"/api/jobs/{job_id}/generated/selection",
+               json={"tc_ids": [c["tc_id"] for c in client.get(f"/api/jobs/{job_id}/generated").json()["candidates"]]})
+    client.post(f"/api/jobs/{job_id}/steps/s6_write_flows/retry")
+    assert wait_for(client, job_id)["status"] == "waiting"
+
+    tree = client.get(f"/api/jobs/{job_id}/suite").json()
+    assert tree["exists"] and tree["summary"]["flows"] >= 2 and tree["summary"]["to_review"] == tree["summary"]["flows"]
+    mine = [n for n in tree["tree"] if n["mine"]]
+    assert mine and tree["tree"][: len(mine)] == mine  # the job's folders first
+    flows = [c for n in mine for c in n["children"] if c.get("role") == "flow"]
+    assert flows and all(f["tc_id"] and f["state"] == "ready" and not f["approved"] and f["picked"] for f in flows)
+
+    f = client.get(f"/api/jobs/{job_id}/suite/file", params={"path": flows[0]["path"]}).json()
+    assert f["role"] == "flow" and f["case"]["tc_id"] == flows[0]["tc_id"] and f["case"]["steps"]
+    assert f["steps"] and f["flow"]["tc_id"] == flows[0]["tc_id"] and f["flow"]["problem"] is None
+    assert f["ids"] and all(v["known"] for v in f["ids"].values())
+    sub = next(s["file"] for s in f["steps"] if s["file"])
+    used = client.get(f"/api/jobs/{job_id}/suite/file", params={"path": sub}).json()
+    assert used["role"] == "subflow" and flows[0]["path"] in used["used_by"]
+    assert client.get(f"/api/jobs/{job_id}/suite/file", params={"path": "../../testpilot.db"}).status_code == 404
+
+    # approve one, undo, approve again; a flow using an ID the app doesn't have can't be approved
+    t0 = flows[0]["tc_id"]
+    assert client.post(f"/api/jobs/{job_id}/generated/review", json={"tc_id": t0}).json()["approved_at"]
+    assert client.post(f"/api/jobs/{job_id}/generated/review", json={"tc_id": t0, "approved": False}).json()["approved_at"] is None
+    client.post(f"/api/jobs/{job_id}/generated/review", json={"tc_id": t0})
+    other = flows[1]
+    path = get_settings().job_dir(job_id) / "suite" / other["path"]
+    original = path.read_text()
+    path.write_text(original.replace("id: share_button", "id: share_made_up", 1))
+    r = client.post(f"/api/jobs/{job_id}/generated/review", json={"tc_id": other["tc_id"]})
+    assert r.status_code == 400 and "doesn't have" in r.json()["detail"]
+    bad = client.get(f"/api/jobs/{job_id}/suite/file", params={"path": other["path"]}).json()
+    assert bad["ids"]["share_made_up"]["known"] is False and bad["flow"]["problem"]
+    path.write_text(original)
+    s = client.get(f"/api/jobs/{job_id}/suite").json()["summary"]
+    assert s["approved"] == 1 and s["to_review"] == s["flows"] - 1
+    assert wait_for(client, job_id)["status"] == "waiting"  # approving one at a time doesn't start step 7
+
+
+def test_case_steps_map_to_flow_commands_by_comments_or_by_ids_and_words():
+    from app.maestro import casemap, readable
+
+    guessed = readable.read("""appId: x
+---
+- runFlow: subflows/start.yaml
+- tapOn:
+    id: shop_add_recipient_button
+- tapOn:
+    id: shop_recipient_phone_field
+- extendedWaitUntil:
+    notVisible:
+      id: shop_live_lookup_loader
+    timeout: 15000
+- assertNotVisible:
+    id: shop_confirm_recipient_form
+- takeScreenshot: x
+""")
+    case = ["RUN [open_share_sheet]", "TAP id: shop_add_recipient_button", "TAP id: shop_recipient_phone_field",
+            'TYPE "${R_PHONE}"', "WAIT until id: shop_live_lookup_loader is gone", "NOT_SEE id: shop_confirm_recipient_form"]
+    m = casemap.link(case, guessed["steps"])
+    assert m["by"] == "guess"
+    assert [c["lines"] for c in m["cases"]] == [[3], [4], [6], [], [8], [12]]  # step 4 (typing) isn't in the flow
+    assert m["helps"] == {14: 6}  # the screenshot after the last check
+
+    marked = readable.read("""appId: x
+---
+# Step 1: Open the share sheet
+- runFlow: subflows/start.yaml
+# Step 2: Type 9
+- tapOn:
+    id: a_field
+- inputText: "9"
+# Step 3: not automated: needs a second phone
+""")
+    m = casemap.link(["Open the share sheet", "Type 9", "Recipient replies"], marked["steps"])
+    assert m["by"] == "comments"
+    assert [c["lines"] for c in m["cases"]] == [[4], [6, 8], []]
+    assert m["cases"][2]["note"] == "needs a second phone"
+
+
+def test_scan_sees_uncommitted_ids_files_but_not_ignored_ones_and_reads_label_prefixes(tmp_path):
+    from app.maestro import semantics
+
+    repo = tmp_path / "app"
+    (repo / "lib" / "chat").mkdir(parents=True)
+    run = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)  # noqa: E731
+    run("init", "-q")
+    (repo / ".gitignore").write_text("build/\n")
+    (repo / "lib" / "chat" / "chat_semantics_ids.dart").write_text(
+        "class ChatSemanticsIds {\n  static const String _p = 'chat';\n"
+        "  static const String send = '${_p}_send';\n"
+        "  /// Prefix for each filter chip: `chat_filter_all`, `chat_filter_opted_out`.\n"
+        "  static const String filterChipPrefix = '${_p}_filter';\n}\n")  # never committed
+    (repo / "build").mkdir()
+    (repo / "build" / "old_semantics_ids.dart").write_text("class OldSemanticsIds {\n  static const String gone = 'old_gone';\n}\n")
+    files, ids = semantics.scan(repo, "")
+    assert [f.class_name for f in files] == ["ChatSemanticsIds"]  # the untracked file is read, the ignored one isn't
+    s = semantics.IdSet(ids)
+    assert "chat_send" in s and "chat_filter_opted_out" in s and "chat_filter_all" in s
+    assert "chat_filter" not in s and "old_gone" not in s
+
+
+def test_step5_asks_again_for_cases_the_batch_reply_skipped(client, sample_pdf, monkeypatch):
+    from app.agents import fake
+
+    real = fake._ids
+    skipped = []
+
+    def forgetful(user: str) -> dict:  # like a small local model: the batch reply drops its last case
+        out = real(user)
+        if "Test cases (" in user and len(out["cases"]) > 1:
+            skipped.append(out["cases"].pop()["tc_id"])
+        return out
+
+    monkeypatch.setattr(fake, "_ids", forgetful)
+    job_id = make_job(client, sample_pdf)
+    wait_for(client, job_id)
+    add_template_case(client, job_id)
+    client.post(f"/api/jobs/{job_id}/testcases/approve")
+    job = wait_for(client, job_id)
+    steps = {s["key"]: s for s in job["steps"]}
+    assert skipped and steps["s5_ids"]["status"] == "done", steps["s5_ids"]["error"]
+    msgs = [e["message"] for e in client.get(f"/api/jobs/{job_id}/events?after=0").json()]
+    assert any("asking again" in m and skipped[0] in m for m in msgs)
+
+
+def test_lint_rejects_another_cases_id_in_tags_and_screenshot_names():
+    from app.maestro import lint
+
+    flow = ("appId: ${APP_ID}\nname: \"Commwiz_Sanity_16: New number\"\ntags:\n  - CSTTCO\n  - Commwiz_Sanity_16\n  - TC-CSF-016\n---\n"
+            "- assertVisible:\n    id: a\n- takeScreenshot: tc_csf_016\n")
+    msgs = [i.message for i in lint.lint_text(flow, tc_id="Commwiz_Sanity_16", feature_key="CSTTCO")]
+    assert any("tags hold TC-CSF-016" in m for m in msgs)
+    assert any("takeScreenshot tc_csf_016 names another case: use commwiz_sanity_16" in m for m in msgs)
+    ok = flow.replace("  - TC-CSF-016\n", "").replace("tc_csf_016", "commwiz_sanity_16")
+    assert not [i for i in lint.lint_text(ok, tc_id="Commwiz_Sanity_16", feature_key="CSTTCO") if i.rule == 2]
+
+
+def test_a_flow_that_fails_in_the_suite_but_passes_alone_is_passed_with_a_note_not_fixed(client, sample_pdf, monkeypatch):
+    """A flow before it can leave the app in the wrong state: the failure is re-run on its own before any AI fix."""
+    from app.agents import claude, fake
+    from app.engine.steps import s7_verify
+
+    fixes = []
+
+    def no_fix(prompt, user, call_tool):
+        if prompt == "s7_fix_flow":
+            fixes.append(prompt)
+        return fake.agent(prompt, user, call_tool)
+
+    claude.set_fake_agent(no_fix)
+    real = s7_verify.suite_run
+
+    async def suite_fails_it(ctx, root, dev, files, source="s7_verify"):  # every flow fails in the suite run only
+        run, results = await real(ctx, root, dev, files, source)
+        if source == s7_verify.SUITE_SOURCE:
+            for r in results.values():
+                r.status, r.error = "failed", "Element not found: left on the wrong screen"
+        return run, results
+
+    monkeypatch.setattr(s7_verify, "suite_run", suite_fails_it)
+    job_id = make_job(client, sample_pdf)
+    wait_for(client, job_id)
+    client.post(f"/api/jobs/{job_id}/testcases/approve")
+    job = wait_for(client, job_id)
+    flows = client.get(f"/api/jobs/{job_id}/generated").json()["flows"]
+    plain = [f for f in flows if f["state"] == "passed"]
+    assert plain and not fixes and all(f["attempts"] == 0 for f in plain)
+    assert all("passed on its own" in f["platform_results"]["web"]["note"] for f in plain)
+    events = [e["message"] for e in client.get(f"/api/jobs/{job_id}/events").json()]
+    assert any("failed in the suite run but passed on its own" in m for m in events)
+    assert "0% passed in the suite run" in next(s for s in job["steps"] if s["key"] == "s7_verify")["summary"]
+
+
+def _failed_manual_run(client, job_id: str, flow: dict) -> tuple[dict, dict]:
+    """Breaks a passed flow (the fake Maestro fails a file holding FAKE_FAIL), runs it from the Runs tab, and
+    returns the run and its failed result."""
+    from app.config import get_settings
+    from tests.test_runs import wait_run
+
+    p = get_settings().job_dir(job_id) / "suite" / flow["path"]
+    p.write_text(p.read_text().replace("---\n", "---\n# FAKE_FAIL\n", 1))
+    r = client.post(f"/api/jobs/{job_id}/runs", json={"platform": "web", "device_id": "chromium", "source": "job",
+                                                       "flows": [flow["web_path"]]})
+    run = wait_run(client, r.json()["id"])
+    assert run["status"] == "failed"
+    res = next(x for x in client.get(f"/api/runs/{run['id']}").json()["results"] if x["status"] == "failed")
+    return run, res
+
+
+def _wait_fix(client, item_id: int, timeout: float = 30) -> dict:
+    import time
+
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        item = next(i for i in client.get("/api/fixes").json() if i["id"] == item_id)
+        if item["status"] not in ("queued", "running"):
+            return item
+        time.sleep(0.2)
+    raise AssertionError(f"fix {item_id} still {item['status']}")
+
+
+def test_fix_with_ai_on_a_failed_run_result_fixes_it_or_leaves_it_alone(client, sample_pdf):
+    from app.agents import claude, fake
+    from app.config import get_settings
+
+    job_id = make_job(client, sample_pdf)
+    wait_for(client, job_id)
+    client.post(f"/api/jobs/{job_id}/testcases/approve")
+    wait_for(client, job_id)
+    flow = next(f for f in client.get(f"/api/jobs/{job_id}/generated").json()["flows"] if f["state"] == "passed")
+    path = get_settings().job_dir(job_id) / "suite" / flow["path"]
+
+    # 1. It still fails on its own: the AI fixes it (the fake fixer removes the marker), then it passes twice alone
+    run, res = _failed_manual_run(client, job_id, flow)
+    r = client.post(f"/api/run-results/{res['id']}/fix")
+    assert r.status_code == 200, r.text
+    assert client.post(f"/api/run-results/{res['id']}/fix").status_code in (200, 409)  # no second open item for it
+    item = _wait_fix(client, r.json()["id"])
+    assert item["status"] == "fixed" and item["tries"] == 1 and len(item["run_ids"]) == 3, item
+    assert "FAKE_FAIL" not in path.read_text()
+    assert client.get(f"/api/fixes?run_id={run['id']}").json()[0]["id"] == item["id"]
+
+    # 2. It passes on its own (the failure came from the run, not the flow): nothing is changed, no AI fix
+    run, res = _failed_manual_run(client, job_id, flow)
+    path.write_text(path.read_text().replace("# FAKE_FAIL\n", ""))
+    before = path.read_text()
+    item = _wait_fix(client, client.post(f"/api/run-results/{res['id']}/fix").json()["id"])
+    assert item["status"] == "not_reproduced" and item["tries"] == 0 and path.read_text() == before
+
+    # 3. The AI can't fix it: blocked with a cause, and the flow is put back exactly as it was
+    monkey = lambda prompt, user, call_tool: "No change" if prompt == "s7_fix_flow" else fake.agent(prompt, user, call_tool)  # noqa: E731
+    claude.set_fake_agent(monkey)
+    try:
+        run, res = _failed_manual_run(client, job_id, flow)
+        broken = path.read_text()
+        item = _wait_fix(client, client.post(f"/api/run-results/{res['id']}/fix").json()["id"], timeout=60)
+    finally:
+        claude.set_fake_agent(fake.agent)
+    assert item["status"] == "blocked" and item["cause"] and "The flow is as it was" in item["reason"]
+    assert path.read_text() == broken
+    assert next(f for f in client.get(f"/api/jobs/{job_id}/generated").json()["flows"] if f["id"] == flow["id"])["state"] == "passed"
+
+    # A passed result, or a flow from the app repo's own suite, can't be queued
+    ok = next((x for x in client.get(f"/api/runs/{run['id']}").json()["results"] if x["status"] == "passed"), None)
+    if ok:
+        assert client.post(f"/api/run-results/{ok['id']}/fix").status_code == 400
+    assert client.post("/api/run-results/999999/fix").status_code == 404
+
+
+def test_a_suite_page_result_maps_back_to_the_job_flow_that_wrote_it(client, sample_pdf):
+    from app.api.fixes import flow_for_result
+    from app.db import session
+    from app.db.models import Run, RunResult
+    from tests.test_runs import wait_run
+
+    job_id = make_job(client, sample_pdf)
+    wait_for(client, job_id)
+    client.post(f"/api/jobs/{job_id}/testcases/approve")
+    wait_for(client, job_id)
+    passed = {f["id"]: f for f in client.get(f"/api/jobs/{job_id}/generated").json()["flows"] if f["state"] == "passed"}
+    r = client.post("/api/suite/runs", json={"platform": "web", "device_id": "chromium"})
+    assert r.status_code == 200, r.text
+    wait_run(client, r.json()["id"])
+    with session() as s:
+        run = s.get(Run, r.json()["id"])
+        results = s.exec(__import__("sqlmodel").select(RunResult).where(RunResult.run_id == run.id)).all()
+    assert results and all(flow_for_result(run, x).id in passed for x in results)
+
+
+def test_pause_keeps_what_passed_and_continue_runs_only_the_rest(client, sample_pdf, monkeypatch):
+    from app.agents import fake
+    from app.engine.steps import s7_verify
+
+    real = s7_verify.suite_run
+    paused_once, armed = [], []
+
+    async def pause_after_first_suite_run(ctx, root, dev, files, source="s7_verify"):
+        out = await real(ctx, root, dev, files, source)
+        if armed and source == s7_verify.SUITE_SOURCE and not paused_once:  # the user clicks Pause during the first suite run
+            paused_once.append(files)
+            ctx.pause_flag.set()
+        return out
+
+    monkeypatch.setattr(s7_verify, "suite_run", pause_after_first_suite_run)
+    job_id = make_job(client, sample_pdf)
+    wait_for(client, job_id)
+    add_template_case(client, job_id)  # flaky: fails until the AI fixes it
+    client.post(f"/api/jobs/{job_id}/testcases/approve")
+    wait_for(client, job_id)
+    client.put(f"/api/jobs/{job_id}/generated/selection",
+               json={"tc_ids": [c["tc_id"] for c in client.get(f"/api/jobs/{job_id}/generated").json()["candidates"]]})
+    armed.append(True)
+    client.post(f"/api/jobs/{job_id}/steps/s6_write_flows/retry")
+    job = wait_for(client, job_id)
+    s7 = next(s for s in job["steps"] if s["key"] == "s7_verify")
+    assert job["status"] == "waiting" and s7["status"] == "waiting" and s7["summary"].startswith("Paused: 1 of 2"), s7
+    flows = {f["tc_id"]: f for f in client.get(f"/api/jobs/{job_id}/generated").json()["flows"]}
+    tpl = next(f for f in flows.values() if fake.flaky(f["title"]))
+    plain = next(f for f in flows.values() if not fake.flaky(f["title"]))
+    assert plain["state"] == "passed" and tpl["state"] == "ready" and tpl["attempts"] == 0  # stopped before its fix
+    assert client.post(f"/api/jobs/{job_id}/pause").status_code == 409  # not running
+    runs_before = {r["id"] for r in client.get(f"/api/jobs/{job_id}/runs").json()}
+
+    # Continue: the passed flow isn't run again; the failed one runs, gets fixed, passes twice on its own
+    assert client.post(f"/api/jobs/{job_id}/steps/s7_verify/retry?mode=nope").status_code == 400
+    assert client.post(f"/api/jobs/{job_id}/steps/s7_verify/retry?mode=resume").status_code == 200
+    job = wait_for(client, job_id)
+    assert job["status"] == "done", [(s["key"], s["error"]) for s in job["steps"] if s["error"]]
+    new = [r for r in client.get(f"/api/jobs/{job_id}/runs").json() if r["id"] not in runs_before]
+    assert new and all(plain["web_path"] not in r["flows"] for r in new)
+    flows = {f["tc_id"]: f for f in client.get(f"/api/jobs/{job_id}/generated").json()["flows"]}
+    assert flows[tpl["tc_id"]]["state"] == "passed" and flows[tpl["tc_id"]]["attempts"] == 1
+    # one report for the whole session: each flow counted once, by its first suite result
+    report = next(s for s in job["steps"] if s["key"] == "s9_report")["summary"]
+    assert report.endswith("web 1/2"), report
+
+
+def test_test_data_goes_into_each_flow_of_a_run_and_a_list_hands_out_each_value_once(client, sample_pdf):
+    from app.config import get_settings
+    from app.maestro import testdata
+    from tests.test_runs import wait_run
+
+    job_id = make_job(client, sample_pdf)
+    wait_for(client, job_id)
+    client.post(f"/api/jobs/{job_id}/testcases/approve")
+    wait_for(client, job_id)
+    flow = next(f for f in client.get(f"/api/jobs/{job_id}/generated").json()["flows"] if f["state"] == "passed")
+    root = get_settings().job_dir(job_id) / "suite"
+    p = root / flow["path"]
+    p.write_text(p.read_text().replace("---\n", "---\n- inputText: ${R_PHONE}\n- inputText: ${SELLER_A}\n- inputText: ${MSG || 'hi'}\n", 1))
+
+    td = client.get(f"/api/jobs/{job_id}/testdata").json()
+    names = {v["name"]: v for v in td["vars"]}
+    assert set(td["missing"]) == {"R_PHONE", "SELLER_A"} and "MSG" not in names  # MSG has a default
+    assert flow["tc_id"] in names["R_PHONE"]["used_by"]
+    assert client.put(f"/api/jobs/{job_id}/testdata", json={"values": {"R_PHONE": "1"}, "lists": {"R_PHONE": ["2"]}}).status_code == 400
+    assert client.put(f"/api/jobs/{job_id}/testdata", json={"values": {"r_phone": "1"}, "lists": {}}).status_code == 400
+    td = client.put(f"/api/jobs/{job_id}/testdata",
+                    json={"values": {"SELLER_A": "seller.a@test"}, "lists": {"R_PHONE": ["9000000101", "9000000102"]}}).json()
+    assert td["missing"] == []
+
+    # Two runs: each gets the next unused number, written into the flow's env in that run's own copy of the suite
+    got = []
+    for _ in range(2):
+        r = client.post(f"/api/jobs/{job_id}/runs", json={"platform": "web", "device_id": "chromium", "source": "job",
+                                                           "flows": [flow["web_path"]]})
+        run = wait_run(client, r.json()["id"])
+        copy = Path(run["report_dir"]) / "suite"
+        text = (copy / flow["path"]).read_text()
+        assert 'SELLER_A: "seller.a@test"' in text and f'TC_ID: "{flow["tc_id"]}"' in text
+        got.append(re.search(r'R_PHONE: "(\d+)"', text).group(1))
+        assert "R_PHONE" not in p.read_text().split("---")[0]  # the job's own flow is untouched
+    assert got == ["9000000101", "9000000102"]
+    td = client.get(f"/api/jobs/{job_id}/testdata").json()
+    r_phone = next(v for v in td["vars"] if v["name"] == "R_PHONE")
+    assert r_phone["list"] == [] and r_phone["used"] == 2 and td["missing"] == ["R_PHONE"]  # used up
+    assert oct(testdata.path("uat").stat().st_mode)[-3:] == "600"
+
+
+def test_a_case_s_own_value_wins_over_the_list_and_others_still_take_fresh_ones(client, sample_pdf):
+    from app.config import get_settings
+    from tests.test_runs import wait_run
+
+    job_id = make_job(client, sample_pdf)
+    wait_for(client, job_id)
+    add_template_case(client, job_id)
+    client.post(f"/api/jobs/{job_id}/testcases/approve")
+    wait_for(client, job_id)
+    client.put(f"/api/jobs/{job_id}/generated/selection",
+               json={"tc_ids": [c["tc_id"] for c in client.get(f"/api/jobs/{job_id}/generated").json()["candidates"]]})
+    client.post(f"/api/jobs/{job_id}/steps/s6_write_flows/retry")
+    wait_for(client, job_id)
+    flows = [f for f in client.get(f"/api/jobs/{job_id}/generated").json()["flows"] if f["web_path"]]
+    assert len(flows) >= 2
+    a, b = flows[:2]
+    root = get_settings().job_dir(job_id) / "suite"
+    for f in (a, b):
+        p = root / f["path"]
+        p.write_text(p.read_text().replace("# FAKE_FAIL\n", "").replace("---\n", "---\n- inputText: ${R_PHONE}\n", 1))
+
+    td = client.get(f"/api/jobs/{job_id}/testdata").json()
+    r_phone = next(v for v in td["vars"] if v["name"] == "R_PHONE")
+    assert set(r_phone["unset"]) == {a["tc_id"], b["tc_id"]} and a["tc_id"] in td["case_info"]
+    assert client.put(f"/api/jobs/{job_id}/testdata", json={"values": {}, "lists": {}, "cases": {a["tc_id"]: "x"}}).status_code == 400
+    td = client.put(f"/api/jobs/{job_id}/testdata", json={"values": {}, "lists": {"R_PHONE": ["9000000201"]},
+                                                          "cases": {a["tc_id"]: {"R_PHONE": "9000000050"}}}).json()
+    r_phone = next(v for v in td["vars"] if v["name"] == "R_PHONE")
+    assert r_phone["cases"][a["tc_id"]] == "9000000050" and r_phone["unset"] == [] and td["missing"] == []
+
+    # One suite run of both: a gets its own number (and doesn't use up the list), b takes the fresh one
+    r = client.post(f"/api/jobs/{job_id}/runs", json={"platform": "web", "device_id": "chromium", "source": "job",
+                                                       "flows": [a["web_path"], b["web_path"]]})
+    run = wait_run(client, r.json()["id"])
+    copy = Path(run["report_dir"]) / "suite"
+    assert re.search(r"R_PHONE: ['\"]9000000050", (copy / a["web_path"]).read_text())
+    assert re.search(r"R_PHONE: ['\"]9000000201", (copy / b["web_path"]).read_text())
+    r_phone = next(v for v in client.get(f"/api/jobs/{job_id}/testdata").json()["vars"] if v["name"] == "R_PHONE")
+    assert r_phone["list"] == [] and r_phone["used"] == 1 and r_phone["unset"] == [b["tc_id"]]  # list used up: b needs more
+
+
+def test_random_phone_makes_a_new_number_for_each_flow_on_every_run(tmp_path, monkeypatch):
+    from app.config import get_settings
+    from app.maestro import testdata
+
+    root = tmp_path / "suite"
+    (root / "g").mkdir(parents=True)
+    (root / "g" / "a.yaml").write_text('appId: x\nname: "TC-1: a"\n---\n- inputText: ${R_PHONE}\n')
+    (root / "g" / "b.yaml").write_text('appId: x\nname: "TC-2: b"\n---\n- inputText: ${R_PHONE}\n')
+    testdata.save("uat", {}, {}, cases={"TC-1": {"R_PHONE": "@random_phone"}})
+    seen = []
+    for run in (1, 2):
+        per, missing = testdata.take("uat", root, ["g/a.yaml", "g/b.yaml"], run)
+        assert missing == {"g/a.yaml": [], "g/b.yaml": ["R_PHONE"]}  # TC-2 has no value: blocked, never random
+        phone = per["g/a.yaml"]["R_PHONE"]
+        assert re.fullmatch(r"9\d{9}", phone)
+        seen.append(phone)
+    assert seen[0] != seen[1]
+    used = testdata.load("uat")["used"]["R_PHONE"]
+    assert [u["value"] for u in used] == seen and all(u["generated"] for u in used)
+    assert testdata.path("uat").parent == get_settings().data_dir / "testdata"
+
+
+def test_editing_a_flow_s_yaml_by_hand_saves_it_keeps_the_old_one_and_lints_it(client, sample_pdf):
+    from app.config import get_settings
+
+    job_id = make_job(client, sample_pdf)
+    wait_for(client, job_id)
+    client.post(f"/api/jobs/{job_id}/testcases/approve")
+    wait_for(client, job_id)
+    flow = next(f for f in client.get(f"/api/jobs/{job_id}/generated").json()["flows"] if f["state"] == "passed")
+    p = get_settings().job_dir(job_id) / "suite" / flow["path"]
+    old = p.read_text()
+    url = f"/api/jobs/{job_id}/suite/file"
+
+    assert client.put(url, json={"path": "../../etc/passwd", "text": "x: 1"}).status_code == 404
+    assert client.put(url, json={"path": flow["path"], "text": "a: [1,\n"}).status_code == 400  # doesn't parse
+    assert p.read_text() == old
+
+    edited = old.replace("---\n", "---\n# checked by hand\n", 1)
+    r = client.put(url, json={"path": flow["path"], "text": edited}).json()
+    assert "saved" in r, r
+    assert r["saved"] and not [i for i in r["issues"] if i["level"] == "error"] and p.read_text() == edited
+    backups = list((get_settings().job_dir(job_id) / "artifacts" / "edits").iterdir())
+    assert len(backups) == 1 and backups[0].read_text() == old
+
+    # breaking a rule saves the file but stops step 7 running it until it's fixed
+    broken = re.sub(r"^name: .*$", 'name: "Not the case ID"', edited, count=1, flags=re.M)
+    r = client.put(url, json={"path": flow["path"], "text": broken}).json()
+    assert any(i["level"] == "error" for i in r["issues"])
+    f = next(f for f in client.get(f"/api/jobs/{job_id}/generated").json()["flows"] if f["id"] == flow["id"])
+    assert f["state"] == "blocked" and f["blocked_reason"] == "lint"
+    client.put(url, json={"path": flow["path"], "text": edited})
+    f = next(f for f in client.get(f"/api/jobs/{job_id}/generated").json()["flows"] if f["id"] == flow["id"])
+    assert f["state"] == "ready"
+
+
+def test_lint_catches_inputtext_with_an_id_and_a_fixed_number_in_a_flow_that_sends():
+    from app.maestro import lint
+
+    head = 'appId: ${APP_ID}\nname: "TC-SF-014: x"\ntags:\n  - SF\n  - TC-SF-014\n  - REQ-SF-03\n'
+    tail = "- assertVisible:\n    id: a\n"
+    by_id = head + "---\n- inputText:\n    id: phone_field\n    text: \"${R_PHONE}\"\n" + tail
+    assert any("inputText has no id" in i.message for i in lint.errors(lint.lint_text(by_id, tc_id="TC-SF-014", feature_key="SF", requirement_ids=["REQ-SF-03"])))
+    ok = head + "---\n- tapOn:\n    id: phone_field\n- inputText: \"${R_PHONE}\"\n" + tail
+    assert not [i for i in lint.errors(lint.lint_text(ok, tc_id="TC-SF-014", feature_key="SF", requirement_ids=["REQ-SF-03"])) if i.rule in (3, 8)]
+    sends = head + "  - sends-message\n---\n- tapOn:\n    id: phone_field\n- inputText: \"9876543210\"\n" + tail
+    assert any("must not type a fixed number" in i.message for i in lint.errors(lint.lint_text(sends, tc_id="TC-SF-014", feature_key="SF", requirement_ids=["REQ-SF-03"])))
+
+
+def test_a_number_any_earlier_run_used_is_never_handed_out_from_a_list(tmp_path):
+    from app.maestro import testdata
+
+    root = tmp_path / "suite"
+    (root / "g").mkdir(parents=True)
+    (root / "g" / "a.yaml").write_text('appId: x\nname: "TC-1: a"\n---\n- inputText: ${R_PHONE}\n')
+    (root / "g" / "b.yaml").write_text('appId: x\nname: "TC-2: b"\n---\n- inputText: ${R_NEW_PHONE}\n')
+    testdata.save("uat", {}, {}, cases={"TC-1": {"R_PHONE": "8800000001"}})
+    per, _ = testdata.take("uat", root, ["g/a.yaml"], 1)  # the case's own number is used (and noted)
+    assert per["g/a.yaml"]["R_PHONE"] == "8800000001"
+    # the same number later put at the top of a list for new numbers: skipped, it isn't new any more
+    data = testdata.save("uat", {}, {"R_NEW_PHONE": ["8800000001", "8800000002"]}, cases={"TC-1": {"R_PHONE": "8800000001"}})
+    assert data["lists"]["R_NEW_PHONE"] == ["8800000002"]
+    per, _ = testdata.take("uat", root, ["g/b.yaml"], 2)
+    assert per["g/b.yaml"]["R_NEW_PHONE"] == "8800000002"
+    per, missing = testdata.take("uat", root, ["g/b.yaml", "g/a.yaml"], 3)
+    assert missing["g/b.yaml"] == ["R_NEW_PHONE"] and per["g/a.yaml"]["R_PHONE"] == "8800000001"  # list used up; fixed reused
+
+
+# ---------------------------------------------------------------- rule 11: every case step is in the flow
+COVER_HEAD = "appId: ${APP_ID}\nname: \"TC-X-1: t\"\n---\n"
+COVER_STEPS = ["Open the share sheet", "SEE id: share_checkbox", "SEE id: share_continue", "Delete data for ${R_PHONE}"]
+
+
+def _cover(body: str) -> list:
+    from app.maestro import lint
+
+    return lint.coverage_issues(COVER_HEAD + body, COVER_STEPS)
+
+
+def test_coverage_passes_when_every_step_has_commands_or_a_reason():
+    body = ("# Step 1: Open the share sheet\n- runFlow: subflows/start.yaml\n"
+            "# Step 2: SEE id: share_checkbox\n# Step 3: SEE id: share_continue\n"
+            "- assertVisible:\n    id: share_checkbox\n- assertVisible:\n    id: share_continue\n"
+            "# Step 4: not automated: the data purge is a backend call before the run\n")
+    issues = _cover(body)
+    assert [i.level for i in issues] == ["warning"]  # step 4: not automated, shown to the reviewer
+    assert "Case step 4 is not automated" in issues[0].message
+
+
+def test_coverage_flags_a_step_with_no_commands():
+    body = ("# Step 1: Open the share sheet\n- runFlow: subflows/start.yaml\n"
+            "# Step 2: SEE id: share_checkbox\n- assertVisible:\n    id: share_checkbox\n"
+            "# Step 4: not automated: backend\n")
+    errs = [i for i in _cover(body) if i.level == "error"]
+    assert len(errs) == 1 and errs[0].rule == 11 and errs[0].message.startswith("Case step 3")
+
+
+def test_coverage_an_empty_step_cant_borrow_the_next_steps_commands():
+    body = ("# Step 1: Open the share sheet\n- runFlow: subflows/start.yaml\n"
+            "# Step 2: SEE id: share_checkbox\n# Step 3: SEE id: share_continue\n"
+            "- assertVisible:\n    id: share_continue\n# Step 4: not automated: backend\n")
+    errs = [i.message for i in _cover(body) if i.level == "error"]
+    assert len(errs) == 1 and errs[0].startswith("Case step 2")
+
+
+def test_coverage_needs_step_comments():
+    errs = _cover("- runFlow: subflows/start.yaml\n- assertVisible:\n    id: share_checkbox\n")
+    assert len(errs) == 1 and "Mark each of the case's 4 steps" in errs[0].message
+
+
+def test_priority_tag_is_set_once_in_the_config_section():
+    from app.maestro.priority_tags import set_tag, tag_of
+
+    block = "appId: ${APP_ID}\nname: x\ntags:\n  - cw\n  - P2\n  - TC-CW-001\n---\n- tapOn: P1\n"
+    out = set_tag(block, "P0")
+    assert tag_of(out) == "P0" and out.count("P0") == 1 and "- P2" not in out and "- tapOn: P1" in out
+    assert set_tag(out, "P0") == out  # already right: unchanged
+    assert tag_of(set_tag("appId: x\ntags: [cw, 'P3']\n---\n- back\n", "P1")) == "P1"
+    added = set_tag("appId: x\nname: y\n\n---\n- back\n", "P1")
+    assert tag_of(added) == "P1" and added.endswith("---\n- back\n")
+    assert set_tag("- back\n", "P1") == "- back\n" and set_tag(block, "high") == block
+
+
+def test_changing_a_cases_priority_keeps_the_plan_approved_and_follows_into_the_yaml(client, sample_pdf, monkeypatch):
+    from app.config import get_settings
+    from app.maestro.priority_tags import tag_of
+
+    monkeypatch.setattr(get_settings(), "flows_review", True)
+    job_id = make_job(client, sample_pdf)
+    wait_for(client, job_id)
+    add_template_case(client, job_id)
+    client.post(f"/api/jobs/{job_id}/testcases/approve")
+    wait_for(client, job_id)
+    client.put(f"/api/jobs/{job_id}/generated/selection",
+               json={"tc_ids": [c["tc_id"] for c in client.get(f"/api/jobs/{job_id}/generated").json()["candidates"]]})
+    client.post(f"/api/jobs/{job_id}/steps/s6_write_flows/retry")
+    assert wait_for(client, job_id)["status"] == "waiting"
+    flows = client.get(f"/api/jobs/{job_id}/generated").json()["flows"]
+    f = next(x for x in flows if x["state"] == "ready")
+    suite = get_settings().job_dir(job_id) / "suite"
+    cases = {c["tc_id"]: c for c in client.get(f"/api/jobs/{job_id}/testcases").json()["cases"]}
+    assert tag_of((suite / f["path"]).read_text()) == cases[f["tc_id"]]["priority"]  # step 6 tags each flow
+
+    # the table's dropdown: v2 is made and stays approved, and the flow's tag follows
+    new = "P3" if cases[f["tc_id"]]["priority"] != "P3" else "P1"
+    r = client.patch(f"/api/testcases/{cases[f['tc_id']]['id']}", json={"priority": new})
+    assert r.status_code == 200 and r.json()["priority"] == new
+    vs = client.get(f"/api/jobs/{job_id}/testcases/versions").json()
+    assert vs[0]["version_no"] == 2 and vs[0]["approved_at"] and "kept approved" in vs[0]["note"]
+    assert tag_of((suite / f["path"]).read_text()) == new
+    assert client.patch(f"/api/testcases/{r.json()['id']}", json={"priority": "urgent"}).status_code == 400
+
+    # the tag edited by hand in the YAML: the case follows
+    text = (suite / f["path"]).read_text().replace(f"- {new}", "- P0")
+    r = client.put(f"/api/jobs/{job_id}/suite/file", json={"path": f["path"], "text": text})
+    assert r.status_code == 200 and "P0" in r.json()["priority_note"]
+    now = {c["tc_id"]: c for c in client.get(f"/api/jobs/{job_id}/testcases").json()["cases"]}
+    assert now[f["tc_id"]]["priority"] == "P0"
+    vs = client.get(f"/api/jobs/{job_id}/testcases/versions").json()
+    assert vs[0]["version_no"] == 3 and vs[0]["approved_at"]  # v2 was approved: v3, kept approved

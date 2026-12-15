@@ -44,7 +44,7 @@ export function FilePick({
         onDragLeave={() => setOver(false)}
         onDrop={drop}
         className={`flex items-center gap-3 rounded-lg border-2 border-dashed px-3 py-3 transition ${
-          over ? "border-indigo-400 bg-indigo-50" : "border-slate-200 bg-slate-50/50"
+          over ? "border-brand-400 bg-brand-50" : "border-slate-200 bg-slate-50/50"
         }`}
       >
         <button type="button" className="btn-secondary shrink-0" onClick={() => input.current?.click()}>

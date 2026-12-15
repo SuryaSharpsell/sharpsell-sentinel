@@ -1,0 +1,34 @@
+# Email + OTP login. LOGIN_EMAIL and LOGIN_OTP come from Test Pilot (ADMIN_LOGIN_EMAIL / ADMIN_LOGIN_OTP in its .env).
+# Never write an account here.
+appId: ${APP_ID}
+---
+# Companies that log in by phone or SSO first show email as a tile: open it.
+- runFlow:
+    when:
+      visible:
+        id: admin_login_type_email
+    commands:
+      - tapOn:
+          id: admin_login_type_email
+- extendedWaitUntil:
+    visible:
+      id: admin_login_email
+    timeout: 20000
+- tapOn:
+    id: admin_login_email
+- eraseText
+- inputText: ${LOGIN_EMAIL}
+- tapOn:
+    id: admin_login_submit
+- extendedWaitUntil:
+    visible:
+      id: admin_login_otp
+    timeout: 30000
+- tapOn:
+    id: admin_login_otp
+# The form submits on its own after the last digit.
+- inputText: ${LOGIN_OTP}
+- extendedWaitUntil:
+    visible:
+      id: admin_home
+    timeout: 60000

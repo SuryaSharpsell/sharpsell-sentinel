@@ -14,7 +14,7 @@ from app import versions
 from app.api.jobs import _get_job
 from app.config import get_settings
 from app.db import session
-from app.db.models import Flow, IdContract, Input, Job, JobStep, Run, now
+from app.db.models import Flow, IdContract, Input, Job, JobStep, Run, RunResult, now
 from app.engine.pipeline import pipeline
 from app.engine.steps.s5_ids import id_set
 from app.maestro import lint, semantics
@@ -32,7 +32,7 @@ def id_contract(job_id: str):
     job = _get_job(job_id)
     with session() as s:
         rows = s.exec(select(IdContract).where(IdContract.job_id == job_id).order_by(IdContract.id)).all()
-    st = get_settings()
+    st = get_settings().for_app(job.app)
     return {
         "code_path": job.code_path if job.code_path is not None else st.flows_code_path,
         "code_path_from": "job" if job.code_path is not None else "config",
@@ -54,7 +54,7 @@ def _id_sources(job_id: str) -> dict:
     with session() as s:
         up = s.exec(select(Input).where(Input.job_id == job_id, Input.kind == "semantics_ids").order_by(Input.id.desc())).first()
     ids = app_ids(job_id)
-    return {"repo_found": get_settings().app_repo_path.is_dir(), "total": len(ids),
+    return {"repo_found": get_settings().for_app(_get_job(job_id).app).app_repo_path.is_dir(), "total": len(ids),
             "code": sum(i.file != semantics.UPLOADED for i in ids), "uploaded": len(uploaded_ids(job_id)),
             "uploaded_file": up.filename if up else None}
 
@@ -95,13 +95,13 @@ def id_patch(job_id: str):
 
 @router.patch("/jobs/{job_id}/code-path")
 def set_code_path(job_id: str, body: dict):
-    _get_job(job_id)
+    job = _get_job(job_id)
     value = body.get("code_path")
     if value is not None:
         value = str(value).strip().strip("/")
         if ".." in Path(value).parts or Path(value).is_absolute():
             raise HTTPException(400, "Use a folder inside the app repo, e.g. sharpsell/lib/features/share")
-        if value and not (get_settings().app_repo_path / value).is_dir():
+        if value and not (get_settings().for_app(job.app).app_repo_path / value).is_dir():
             raise HTTPException(400, f"No folder {value} in the app repo")
     with session() as s:
         job = s.get(Job, job_id)
@@ -121,7 +121,37 @@ def flow_out(f: Flow, case: dict | None = None, ids: dict | None = None, known=N
         "approved_at": f.approved_at.isoformat() if f.approved_at else None,
         "ids": ids,
         "unknown_ids": _unknown_ids(f, known),
+        "missing_steps": missing_steps(f, case["steps"] if case else None),
     }
+
+
+_steps_cache: dict[str, tuple[float, dict[str, list[str]]]] = {}
+
+
+def _case_steps(job_id: str) -> dict[str, list[str]]:
+    """Case ID -> its steps (cached a few seconds: a review page asks for every flow at once)."""
+    import time
+
+    hit = _steps_cache.get(job_id)
+    if hit and time.monotonic() - hit[0] < 5:
+        return hit[1]
+    steps = {c["tc_id"]: c.get("steps") or [] for c in flow_cases(job_id, latest_ok=True)}
+    _steps_cache[job_id] = (time.monotonic(), steps)
+    return steps
+
+
+def missing_steps(f: Flow, steps: list[str] | None = None) -> list[int]:
+    """Test-case steps the flow doesn't carry out (rule 11): no commands under `# Step N:` and no
+    `not automated: <why>`. All of them when the flow has no `# Step N:` comments at all."""
+    p = suite_root(get_settings(), f.job_id) / f.path
+    if not p.exists():
+        return []
+    steps = [s for s in (steps if steps is not None else _case_steps(f.job_id).get(f.tc_id, [])) if str(s).strip()]
+    out: list[int] = []
+    for i in lint.errors(lint.coverage_issues(p.read_text(errors="replace"), steps)):
+        m = re.match(r"Case step (\d+)", i.message)
+        out += [int(m.group(1))] if m else list(range(1, len(steps) + 1))
+    return sorted(set(out))
 
 
 def _unknown_ids(f: Flow, known) -> list[str]:
@@ -222,6 +252,13 @@ async def approve_flows(job_id: str, body: dict):
         if bad:
             raise HTTPException(400, f"These flows use IDs the app doesn't have, so they can't be approved: {', '.join(bad[:10])}"
                                 + (f" and {len(bad) - 10} more" if len(bad) > 10 else "") + ". Retry step 6 to rewrite them.")
+        gaps = {t: missing_steps(flows[t]) for t in sorted(want & reviewable)}
+        gaps = {t: g for t, g in gaps.items() if g}
+        if gaps:
+            raise HTTPException(400, "These flows leave out steps of their test case, so they can't be approved: "
+                                + "; ".join(f"{t} (step{'s' if len(g) > 1 else ''} {', '.join(map(str, g))})" for t, g in list(gaps.items())[:10])
+                                + (f" and {len(gaps) - 10} more" if len(gaps) > 10 else "")
+                                + ". Write flows again (step 6 rewrites them), or untick them.")
         if not want & reviewable:
             raise HTTPException(400, "Pick at least one written flow to approve")
         for t in want & reviewable:
@@ -236,7 +273,7 @@ async def approve_flows(job_id: str, body: dict):
         s7 = s.exec(select(JobStep).where(JobStep.job_id == job_id, JobStep.step_key == "s7_verify")).first()
     resumed = bool(s7 and s7.status == "waiting")
     if resumed:
-        pipeline.start(job_id, from_step="s7_verify")
+        pipeline.start(job_id, from_step="s7_verify", options={"s7_mode": "resume"})  # passed flows stay passed
     return {"approved": sorted(want & reviewable), "dropped": dropped, "resumed": resumed}
 
 
@@ -251,8 +288,11 @@ def generated_flow(flow_id: int):
     case = next((c for c in flow_cases(f.job_id, latest_ok=True) if c["tc_id"] == f.tc_id), None)
     read = lambda rel: (root / rel).read_text() if rel and (root / rel).exists() else None  # noqa: E731
     mine = [r for r in all_runs if {f.path, f.web_path} & set(json.loads(r.flows_json or "[]"))][:30]
+    with session() as s:  # a suite run holds many flows: this flow's own result in it
+        own = {r.run_id: r.status for r in s.exec(select(RunResult).where(
+            RunResult.run_id.in_([r.id for r in mine]), RunResult.flow_file == Path(f.path).stem)).all()} if mine else {}
     return {
         **flow_out(f, case, _case_ids(f.job_id).get(f.tc_id), id_set(f.job_id)), "yaml": read(f.path), "web_yaml": read(f.web_path),
-        "runs": [{"id": r.id, "platform": r.platform, "status": r.status, "source": r.source, "error": (r.error or "")[:300],
+        "runs": [{"id": r.id, "platform": r.platform, "status": own.get(r.id, r.status), "source": r.source, "error": (r.error or "")[:300],
                   "started_at": r.started_at.isoformat() if r.started_at else None} for r in mine],
     }

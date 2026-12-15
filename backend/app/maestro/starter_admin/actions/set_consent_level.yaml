@@ -1,0 +1,34 @@
+# Action: set consent level
+# Does: Sets the company's required consent level: l1 pre-cleared, l2 seller-cleared, l3 recipient-cleared (Company Settings > Share Config > Consent Config).
+# Values: LEVEL=l1|l2|l3
+# Warning: Changing the level can reset the consent of recipients already in the company. Putting the level back does not undo that.
+appId: ${APP_ID}
+---
+- runFlow: ../subflows/open_share_config.yaml
+- tapOn:
+    id: admin_share_config_edit
+- runFlow: ../subflows/to_top.yaml
+- scrollUntilVisible:
+    element:
+      id: admin_share_config_consent_${LEVEL}_(on|off)
+    direction: DOWN
+    speed: 80  # short steps (about 400 px on web): a long one jumps a control past the visible area
+    timeout: 30000
+- runFlow:
+    when:
+      notVisible:
+        id: admin_share_config_consent_${LEVEL}_on
+    commands:
+      - tapOn:
+          id: admin_share_config_consent_${LEVEL}_off
+      - runFlow: ../subflows/confirm_change.yaml
+      - extendedWaitUntil:
+          visible:
+            id: admin_share_config_consent_${LEVEL}_on
+          timeout: 10000
+- takeScreenshot: set_consent_level_${LEVEL}
+- runFlow: ../subflows/save_share_config.yaml
+- runFlow:
+    file: ../subflows/check_saved.yaml
+    env:
+      ID: admin_share_config_consent_${LEVEL}_on

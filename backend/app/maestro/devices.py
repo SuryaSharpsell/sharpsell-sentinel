@@ -166,6 +166,20 @@ def grant_notifications(device_id: str, app_id: str) -> bool:
         return False
 
 
+def stop_app(platform: str, device_id: str, app_id: str) -> bool:
+    """Closes the app and keeps its data (the login stays), so its next start reads the company's settings again."""
+    adb = find_android_tool("adb") if platform == "android" else None
+    cmd = ([adb, "-s", device_id, "shell", "am", "force-stop", app_id] if adb
+           else ["xcrun", "simctl", "terminate", device_id, app_id] if platform == "ios" else None)
+    if not cmd or not app_id:
+        return False
+    try:
+        _run(cmd, timeout=20)
+        return True
+    except DeviceError:  # iOS says this when the app wasn't running
+        return False
+
+
 def app_installed(platform: str, device_id: str, app_id: str) -> bool | None:
     """Is the app on the device? None when it can't be checked."""
     if platform == "android":

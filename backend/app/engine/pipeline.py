@@ -78,12 +78,15 @@ class Pipeline:
     def __init__(self) -> None:
         self._tasks: dict[str, asyncio.Task] = {}
         self._cancel_flags: dict[str, threading.Event] = {}
+        self._pause_flags: dict[str, threading.Event] = {}
 
     def is_running(self, job_id: str) -> bool:
         t = self._tasks.get(job_id)
         return t is not None and not t.done()
 
-    def start(self, job_id: str, from_step: str | None = None) -> None:
+    def start(self, job_id: str, from_step: str | None = None, options: dict | None = None) -> None:
+        """Runs the job from its first unfinished step (or from `from_step`). `options` reach every step's context
+        (step 7: {"s7_mode": "resume"} runs only the flows that haven't passed)."""
         if self.is_running(job_id):
             raise RuntimeError("Job is already running")
         if from_step:
@@ -96,7 +99,20 @@ class Pipeline:
                 s.commit()
         flag = threading.Event()
         self._cancel_flags[job_id] = flag
-        self._tasks[job_id] = asyncio.create_task(self._run(job_id, flag))
+        self._pause_flags[job_id] = threading.Event()
+        self._tasks[job_id] = asyncio.create_task(self._run(job_id, flag, self._pause_flags[job_id], dict(options or {})))
+
+    def pause(self, job_id: str) -> bool:
+        """Asks the running step to stop at its next safe point (step 7: after the Maestro run in progress)."""
+        flag = self._pause_flags.get(job_id)
+        if not flag or not self.is_running(job_id):
+            return False
+        flag.set()
+        return True
+
+    def pausing(self, job_id: str) -> bool:
+        flag = self._pause_flags.get(job_id)
+        return bool(flag and flag.is_set() and self.is_running(job_id))
 
     def cancel(self, job_id: str) -> bool:
         flag = self._cancel_flags.get(job_id)
@@ -115,11 +131,12 @@ class Pipeline:
             except asyncio.CancelledError:
                 pass
 
-    async def _run(self, job_id: str, cancel_flag: threading.Event) -> None:
+    async def _run(self, job_id: str, cancel_flag: threading.Event, pause_flag: threading.Event, options: dict) -> None:
         settings = get_settings()
         with session() as s:
             job = s.get(Job, job_id)
             dry_run = bool(job and job.dry_run)
+            settings = settings.for_app(job.app) if job else settings
             steps = {st.step_key: st for st in s.exec(select(JobStep).where(JobStep.job_id == job_id)).all()}
 
         _set_job(job_id, "running", msg="Job started" if not any(st.status == "done" for st in steps.values()) else "Job resumed")
@@ -135,7 +152,8 @@ class Pipeline:
                     current = step.key
                     _set_job(job_id, "running", current_step=step.key)
                     _set_step(job_id, step.key, "running")
-                    ctx = StepContext(job_id=job_id, step_key=step.key, settings=settings, cancel_flag=cancel_flag)
+                    ctx = StepContext(job_id=job_id, step_key=step.key, settings=settings, cancel_flag=cancel_flag,
+                                      pause_flag=pause_flag, options=options)
                     result = await runner_for(step, dry_run)(ctx)
                     _set_step(job_id, step.key, result.status, summary=result.summary)
                     if result.status == "waiting":

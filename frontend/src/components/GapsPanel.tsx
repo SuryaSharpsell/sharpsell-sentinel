@@ -31,7 +31,7 @@ function GapRow({ gap }: { gap: Gap }) {
       {gap.status === "ignored" ? (
         <div className="mt-2 flex items-center gap-2 pl-14 text-xs text-slate-500">
           Ignored
-          <button className="text-indigo-600 hover:underline" onClick={() => save.mutate({ status: "open" })}>
+          <button className="text-brand-600 hover:underline" onClick={() => save.mutate({ status: "open" })}>
             Undo
           </button>
         </div>

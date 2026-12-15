@@ -5,8 +5,8 @@ from tests.conftest import wait_for
 
 def test_meta(client):
     m = client.get("/api/meta").json()
-    assert {a["key"] for a in m["apps"]} == {"common", "standalone"}
-    assert len(m["steps"]) == 9
+    assert {a["key"] for a in m["apps"]} == {"common", "standalone", "admin"}
+    assert len(m["steps"]) == 8
     assert m["checks"]["anthropic_key"] is True
 
 
@@ -16,11 +16,11 @@ def test_dry_run_ticks_through_all_steps_and_replays(client):
     job_id = r.json()["id"]
     job = wait_for(client, job_id)
     assert job["status"] == "done"
-    assert [s["status"] for s in job["steps"]] == ["done"] * 9
+    assert [s["status"] for s in job["steps"]] == ["done"] * 8
 
     events = client.get(f"/api/jobs/{job_id}/events").json()
     running = [e["step"] for e in events if e["type"] == "step.status" and e["status"] == "running"]
-    assert len(running) == 9
+    assert len(running) == 8
     later = client.get(f"/api/jobs/{job_id}/events", params={"after": events[5]["id"]}).json()
     assert later[0]["id"] == events[6]["id"]
 

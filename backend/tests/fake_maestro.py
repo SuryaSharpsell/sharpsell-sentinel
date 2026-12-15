@@ -1,7 +1,7 @@
 """Stands in for the `maestro` CLI in tests. Writes what the real one writes for a run: maestro.log lines as
 it goes, evidence/<flow>/commands.json, the report file and `[Passed]/[Failed] name (Ns)` lines on stdout.
 A flow whose file name contains "fail" fails at its second step. FAKE_MAESTRO_SLEEP slows each step.
-FAKE_MAESTRO_DRIVER_DIES=N: the device driver dies before any step on the first N runs (counted in that env's file)."""
+FAKE_MAESTRO_FAIL=<name>: the flow with that name fails too. FAKE_MAESTRO_DRIVER_DIES=N: the device driver dies before any step on the first N runs (counted in that env's file)."""
 import json
 import os
 import re
@@ -84,7 +84,7 @@ any_failed = False
 for f in files:
     m = re.search(r"^name:\s*(.+)$", f.read_text(), re.M)
     name = m.group(1).strip().strip("\"'") if m else f.stem
-    fails = "fail" in f.stem or "FAKE_FAIL" in f.read_text() or any(
+    fails = "fail" in f.stem or name == os.environ.get("FAKE_MAESTRO_FAIL") or "FAKE_FAIL" in f.read_text() or any(
         "FAKE_FAIL" in (f.parent / r).read_text() for r in re.findall(r"runFlow: (\S+\.yaml)", f.read_text())
         if (f.parent / r).exists())
     say(f"maestro.cli.runner.TestSuiteInteractor.runFlow:  Running flow {name}")

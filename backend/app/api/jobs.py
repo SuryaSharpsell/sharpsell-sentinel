@@ -113,6 +113,7 @@ def _job_out(job: Job, with_details: bool = False) -> dict:
         "current_step_label": BY_KEY[job.current_step].label if job.current_step in BY_KEY else None,
         "created_at": job.created_at.isoformat(), "updated_at": job.updated_at.isoformat(),
         "running": pipeline.is_running(job.id),
+        "pausing": pipeline.pausing(job.id),  # Pause asked; step 7 stops after the Maestro run in progress
         "ai": _ai_out(job),
     }
     if with_details:
@@ -155,7 +156,7 @@ def _get_job(job_id: str) -> Job:
 def meta():
     s = get_settings()
     return {
-        "apps": [{"key": a.key, "label": a.label, "environments": a.environments} for a in s.apps.values()],
+        "apps": [{"key": a.key, "label": a.label, "environments": a.environments, "kind": a.kind} for a in s.apps.values()],
         "steps": [{"key": st.key, "label": st.label, "milestone": st.milestone, "built": st.run is not None} for st in STEPS],
         "checks": {
             "anthropic_key": bool(s.anthropic_api_key),
@@ -217,6 +218,7 @@ async def create_job(
     figma_links: str = Form(""),
     prd_links: str = Form(""),
     web_url: str = Form(""),
+    admin_url: str = Form(""),  # app jobs: the panel where the cases' admin settings are set
     ai_provider: str = Form(""),
     source: str = Form("prd"),
     prd: list[UploadFile] = File(default_factory=list),
@@ -246,6 +248,17 @@ async def create_job(
     web_url = web_url.strip()
     if web_url and not re.match(r"^https?://", web_url):
         raise HTTPException(400, "Web URL must start with http:// or https://")
+    admin_url = admin_url.strip()
+    if admin_url and not re.match(r"^https?://", admin_url):
+        raise HTTPException(400, "Admin web app URL must start with http:// or https://")
+    if admin_url and settings.is_web_app(app):
+        raise HTTPException(400, "The Admin web app URL is for app jobs. This job tests the admin panel: give it as the web URL.")
+    if settings.is_web_app(app):
+        label = settings.apps[app].label
+        if (apk and apk.filename) or (ios_app and ios_app.filename):
+            raise HTTPException(400, f"{label} is tested by its web URL, so it takes no APK or iOS build")
+        if not web_url and not dry_run:
+            raise HTTPException(400, f"Add the web URL of the {label[0].lower()}{label[1:]}")
     if source not in ("prd", "testcases"):
         raise HTTPException(400, "Start from must be prd or testcases")
     if not dry_run:
@@ -302,6 +315,8 @@ async def create_job(
         inputs.append(Input(job_id=job.id, kind="figma_link", url=l))
     if web_url:
         inputs.append(Input(job_id=job.id, kind="web_url", url=web_url))
+    if admin_url:
+        inputs.append(Input(job_id=job.id, kind="admin_url", url=admin_url))
 
     with session() as s:
         s.add(job)
@@ -347,6 +362,25 @@ def get_job(job_id: str):
     return _job_out(_get_job(job_id), with_details=True)
 
 
+@router.get("/jobs/{job_id}/delete")
+def delete_preview(job_id: str):
+    """What deleting the job removes, and why it can't be deleted now (if so)."""
+    from app import deletion
+
+    _get_job(job_id)
+    return {**deletion.preview(job_id), "blocked": deletion.blockers(job_id)}
+
+
+@router.delete("/jobs/{job_id}")
+def delete_job(job_id: str):
+    from app import deletion
+
+    try:
+        return deletion.delete_job(job_id)
+    except deletion.DeleteError as e:
+        raise HTTPException(e.status, str(e)) from e
+
+
 @router.post("/jobs/{job_id}/cancel")
 async def cancel_job(job_id: str):
     _get_job(job_id)
@@ -355,14 +389,30 @@ async def cancel_job(job_id: str):
     return {"ok": True}
 
 
+@router.post("/jobs/{job_id}/pause")
+async def pause_job(job_id: str):
+    """Step 7: finish the Maestro run in progress, then stop. Continue picks up with the flows not passed yet."""
+    job = _get_job(job_id)
+    if not pipeline.is_running(job_id):
+        raise HTTPException(409, "Job is not running")
+    if job.current_step != "s7_verify":
+        raise HTTPException(409, "Only step 7 (running the suite) can pause; use Cancel job to stop other steps")
+    pipeline.pause(job_id)
+    return {"ok": True}
+
+
 @router.post("/jobs/{job_id}/steps/{step_key}/retry")
-async def retry_step(job_id: str, step_key: str):
+async def retry_step(job_id: str, step_key: str, mode: str | None = None):
+    """Runs the job again from this step. Step 7 takes mode=resume: only the flows that haven't passed (the
+    ones not run yet and the failed ones); without it step 7 runs every flow again."""
     _get_job(job_id)
     if step_key not in STEP_KEYS:
         raise HTTPException(404, "Unknown step")
     if pipeline.is_running(job_id):
         raise HTTPException(409, "Job is running. Cancel it first.")
-    pipeline.start(job_id, from_step=step_key)
+    if mode not in (None, "all", "resume"):
+        raise HTTPException(400, "mode must be all or resume")
+    pipeline.start(job_id, from_step=step_key, options={"s7_mode": mode} if mode else None)
     return {"ok": True}
 
 

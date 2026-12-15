@@ -1,8 +1,8 @@
 import type { ReactNode } from "react";
 
 const STATUS_STYLES: Record<string, string> = {
-  running: "bg-indigo-50 text-indigo-700 ring-indigo-200",
-  waiting: "bg-amber-50 text-amber-800 ring-amber-200",
+  running: "bg-brand-50 text-brand-700 ring-brand-200",
+  waiting: "bg-sun-50 text-amber-900 ring-sun-300",
   done: "bg-emerald-50 text-emerald-700 ring-emerald-200",
   failed: "bg-red-50 text-red-700 ring-red-200",
   cancelled: "bg-slate-100 text-slate-600 ring-slate-200",
@@ -12,7 +12,7 @@ const STATUS_STYLES: Record<string, string> = {
 
 const STATUS_LABEL: Record<string, string> = {
   running: "Running",
-  waiting: "Waiting for you",
+  waiting: "Needs you",
   done: "Done",
   failed: "Failed",
   cancelled: "Cancelled",
@@ -23,7 +23,7 @@ const STATUS_LABEL: Record<string, string> = {
 export function StatusBadge({ status }: { status: string }) {
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${
+      className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset ${
         STATUS_STYLES[status] ?? STATUS_STYLES.pending
       }`}
     >
@@ -82,4 +82,5 @@ export const APP_LABELS: Record<string, string> = {
   common: "Common app",
   standalone: "Standalone app",
   both: "Both apps",
+  admin: "Admin web app",
 };

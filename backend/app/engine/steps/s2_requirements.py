@@ -134,7 +134,7 @@ def _run(ctx: StepContext) -> StepResult:
         ctx.check_cancel()
         ctx.progress(f"Reading PRD part {i} of {total}", i - 1, total)
         body = "\n\n".join(f"[Section reference: {sec.ref}]\n{sec.text}" for sec in chunk)
-        user = f"{screens}\n\n{answers}\n\nPRD part {i} of {total}:\n\n{body}".strip()
+        user = f"{ctx.app_note()}\n\n{screens}\n\n{answers}\n\nPRD part {i} of {total}:\n\n{body}".strip()
         cache = cache_file(raw_dir, "s2_requirements", "plan", user, ctx.job_id)
         reused = " (reused from the last run: this part of the PRD didn't change)" if cache.exists() else ""
         out = ask_json(

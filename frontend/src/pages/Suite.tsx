@@ -6,6 +6,7 @@ import { useJobLive } from "../api/live";
 import { PriorityBadge } from "../components/caseMeta";
 import { Empty, ErrorNote, Spinner, timeAgo } from "../components/ui";
 import { LiveRun, RunList } from "./JobFlows";
+import { FixQueue } from "../components/FixQueue";
 
 const PLATFORM_LABEL: Record<Platform, string> = { ios: "iOS", android: "Android", web: "Web" };
 
@@ -29,7 +30,8 @@ export default function SuitePage() {
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Test suite</h1>
+          <p className="eyebrow">Shared across jobs</p>
+          <h1 className="mt-1 text-3xl font-extrabold tracking-tight">Test suite</h1>
           <p className="text-sm text-slate-500">
             {nFlows} flow{nFlows === 1 ? "" : "s"} in {suite.groups.length} feature group{suite.groups.length === 1 ? "" : "s"}, from every job ·
             a flow joins when step 7 passes it · built {timeAgo(suite.built_at)}
@@ -65,6 +67,7 @@ export default function SuitePage() {
           )}
         </div>
       )}
+      <FixQueue />
       <RunList runs={runs} onShow={setShown} shownId={live?.id} />
       {suite.groups.map((g) => <GroupCard key={g.slug} suite={suite} slug={g.slug} />)}
       <p className="text-xs text-slate-500">
@@ -149,7 +152,7 @@ function SuiteRunPanel({ suite }: { suite: Suite }) {
       <div>
         <div className="mb-1 flex items-center justify-between">
           <label className="label mb-0">Feature groups</label>
-          <button className="text-xs text-indigo-600 hover:underline" onClick={() => setPicked(all ? new Set() : new Set(suite.groups.map((g) => g.slug)))}>
+          <button className="text-xs text-brand-600 hover:underline" onClick={() => setPicked(all ? new Set() : new Set(suite.groups.map((g) => g.slug)))}>
             {all ? "None" : "All"}
           </button>
         </div>
@@ -194,7 +197,7 @@ function GroupCard({ suite, slug }: { suite: Suite; slug: string }) {
             <tr key={f.tc_id} className="align-top">
               <td className="w-8 px-3 py-2 text-xs text-slate-400">{i + 1}</td>
               <td className="px-3 py-2">
-                <span className="mr-2 font-mono text-xs text-indigo-600">{f.tc_id}</span>
+                <span className="mr-2 font-mono text-xs text-brand-600">{f.tc_id}</span>
                 {f.title}
                 {f.fresh_app && <span className="ml-2 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] text-amber-800" title="Tagged fresh-app: restarts the app">fresh app</span>}
                 {f.sends && <span className="ml-2 rounded-full bg-red-50 px-2 py-0.5 text-[11px] text-red-700">sends a message</span>}
@@ -202,7 +205,7 @@ function GroupCard({ suite, slug }: { suite: Suite; slug: string }) {
               <td className="px-3 py-2"><PriorityBadge priority={f.priority} /></td>
               <td className="whitespace-nowrap px-3 py-2 text-xs text-slate-500">{f.platforms.map((p) => PLATFORM_LABEL[p as Platform] ?? p).join(" · ")}</td>
               <td className="whitespace-nowrap px-3 py-2 text-xs">
-                <Link className="text-indigo-600 hover:underline" to={`/jobs/${f.job_id}`}>{f.job_name}</Link>
+                <Link className="text-brand-600 hover:underline" to={`/jobs/${f.job_id}`}>{f.job_name}</Link>
               </td>
             </tr>
           ))}

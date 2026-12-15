@@ -1,0 +1,32 @@
+# Action: set number masking
+# Does: Turns masking of recipients' phone numbers in the app on or off (Company Settings > Share Config > Commwiz Config).
+# Values: MASKING=on|off
+appId: ${APP_ID}
+---
+- runFlow: ../subflows/open_share_config.yaml
+- tapOn:
+    id: admin_share_config_edit
+- runFlow: ../subflows/to_top.yaml
+- scrollUntilVisible:
+    element:
+      id: admin_share_config_masking_(on|off)
+    direction: DOWN
+    speed: 80  # short steps (about 400 px on web): a long one jumps a control past the visible area
+    timeout: 30000
+- runFlow:
+    when:
+      notVisible:
+        id: admin_share_config_masking_${MASKING}
+    commands:
+      - tapOn:
+          id: admin_share_config_masking_(on|off)
+      - extendedWaitUntil:
+          visible:
+            id: admin_share_config_masking_${MASKING}
+          timeout: 10000
+- takeScreenshot: set_number_masking_${MASKING}
+- runFlow: ../subflows/save_share_config.yaml
+- runFlow:
+    file: ../subflows/check_saved.yaml
+    env:
+      ID: admin_share_config_masking_${MASKING}

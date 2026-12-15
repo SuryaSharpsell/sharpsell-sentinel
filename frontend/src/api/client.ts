@@ -27,6 +27,7 @@ export interface Job {
   created_at: string;
   updated_at: string;
   running: boolean;
+  pausing?: boolean; // Pause asked: step 7 stops after the Maestro run in progress
   steps?: Step[];
   inputs?: { id: number; kind: string; filename: string | null; url: string | null }[];
   counts?: { requirements: number; open_gaps: number; screens: number };
@@ -95,7 +96,7 @@ export interface Screen {
 }
 
 export interface Meta {
-  apps: { key: string; label: string; environments: string[] }[];
+  apps: { key: string; label: string; environments: string[]; kind: "mobile" | "web" }[]; // web: tested by URL only (the admin panel)
   steps: { key: string; label: string; milestone: string; built: boolean }[];
   checks: {
     anthropic_key: boolean;
@@ -134,9 +135,32 @@ export interface TestCase {
   source_tc_id: string | null;
   group: string; // feature group: its folder in the shared Maestro suite
   origin: "uploaded" | "suggested" | "";
+  admin?: { settings: string; problems: string[] }; // its "Admin:" preconditions, when it has any
 }
 
-export type CaseFields = Omit<TestCase, "id" | "version_id" | "source_tc_id" | "origin">;
+export type CaseFields = Omit<TestCase, "id" | "version_id" | "source_tc_id" | "origin" | "admin">;
+
+/** App jobs: admin settings their cases need, set in the admin panel before a run (Flows tab). */
+export interface AdminSetup {
+  url: string;
+  actions: { name: string; does: string; warning: string; keys: string[]; key_help: string; values: Record<string, string[]>; example: string }[];
+  settings: { setting: string; warning: string; params: { name: string; allowed: string[]; normal: string; used_by: string[] }[] }[];
+  problems: { tc_id: string; text: string }[];
+  missing_login: string[];
+  changed: string; // settings Test Pilot changed and has not put back, with their normal values
+  busy: boolean;
+}
+
+/** What happened to the admin settings before a run. */
+export interface RunAdmin {
+  status: "ready" | "running" | "failed";
+  needs: string;
+  applied?: string;
+  error?: string;
+  shot?: string | null;
+  seconds?: number;
+  has_evidence?: boolean;
+}
 
 export interface PlanVersion {
   id: number;
@@ -300,12 +324,81 @@ export interface GenFlow {
   approved_at: string | null;
   ids: CaseIds | null;
   unknown_ids: string[]; // IDs its YAML uses that the app doesn't have
+  missing_steps: number[]; // test-case steps the flow leaves out (rule 11): can't be approved
 }
 
 export interface GenFlowDetail extends GenFlow {
   yaml: string | null;
   web_yaml: string | null;
   runs: { id: number; platform: Platform; status: string; source: string; error: string; started_at: string | null }[];
+}
+
+/** The job's draft Maestro suite, as Maestro Studio shows it (Flows tab). */
+export interface SuiteNode {
+  name: string;
+  path: string;
+  dir: boolean;
+  mine: boolean; // one of this job's folders
+  role?: "flow" | "web" | "subflow" | "app_flow" | "config" | "doc" | "script" | "other";
+  children?: SuiteNode[];
+  tc_id?: string;
+  flow_id?: number;
+  title?: string;
+  priority?: string;
+  state?: GenState;
+  approved?: boolean;
+  picked?: boolean;
+  problem?: string | null;
+  excluded_by?: string[];
+}
+
+export interface SuiteTree {
+  exists: boolean;
+  root?: string;
+  tree: SuiteNode[];
+  summary: {
+    flows: number; folders: string[]; approved: number; to_review: number; problems: number; passed: number;
+    excluded_tags: string[]; default_globs: string[];
+  } | null;
+}
+
+export interface FlowStep {
+  line: number;
+  end: number;
+  cmd: string;
+  kind: "setup" | "flow" | "action" | "check" | "wait" | "evidence" | "script" | "note" | "other";
+  text: string; // semantics IDs as [[id]]
+  file: string | null; // runFlow target, suite-relative
+  note: string | null;
+  children: FlowStep[];
+}
+
+export interface CaseFull {
+  tc_id: string; title: string; priority: string; platforms: string[]; preconditions: string; steps: string[];
+  expected: string; test_data: string; notes: string; group: string; origin: string; source_tc_id: string;
+}
+
+export interface SuiteFile {
+  path: string;
+  role: string;
+  text: string;
+  steps: FlowStep[];
+  header: { name: string; tags: string[]; app_id: string; url: string; env: Record<string, string>; about: string } | null;
+  error: string | null;
+  ids: Record<string, { known: boolean; label: string }>;
+  flow: (GenFlowDetail & { problem: string | null }) | null;
+  case: CaseFull | null;
+  used_by: string[];
+  excluded_by: string[];
+  map: CaseMap | null;
+}
+
+/** Which flow commands (by YAML line) carry out which case step (1-based). */
+export interface CaseMap {
+  by: "comments" | "guess" | null;
+  flow: Record<string, number>;
+  helps: Record<string, number>;
+  cases: { n: number; lines: number[]; note: string | null }[];
 }
 
 export interface Generated {
@@ -341,7 +434,52 @@ export interface JobFlow {
   file: string;
   web_file: string | null;
   tags: string[];
+  admin?: string[]; // its case's Admin: lines
   results: Partial<Record<Platform, { status: string; run_id: number; error: string | null }>>;
+}
+
+/** One failed flow in the fix queue (Fix with AI). */
+export interface FixItem {
+  id: number;
+  job_id: string;
+  flow_id: number;
+  tc_id: string;
+  path: string | null;
+  platform: Platform;
+  device_id: string;
+  device_name: string;
+  source_run_id: number | null;
+  source_result_id: number | null;
+  status: "queued" | "running" | "fixed" | "not_reproduced" | "blocked" | "cancelled" | "error";
+  cause: string | null;
+  reason: string | null;
+  tries: number;
+  run_ids: number[];
+  created_at: string;
+  updated_at: string;
+}
+
+/** Test data for the job's environment: one variable the flows use. */
+export interface TestDataVar {
+  name: string;
+  used_by: string[];
+  kind: "value" | "list" | "missing";
+  value: string;
+  list: string[];
+  used: number;
+  cases: Record<string, string>; // a case's own value ("" = it uses the shared value or list)
+  unset: string[]; // cases with no value at all: blocked, not run
+  last: Record<string, { value: string; run: number | null; at: string | null }>; // newest value each case was given
+  draws: number; // flows that take from the list (no own value)
+  short: number; // how many more list entries one run of them needs
+}
+
+export interface TestData {
+  env: string;
+  vars: TestDataVar[];
+  missing: string[];
+  // what each case says about its data, and each variable its flow needs with how the flow uses it
+  case_info: Record<string, { title: string; preconditions: string; test_data: string; steps: string[]; needs: Record<string, string[]> }>;
 }
 
 export interface RunResult {
@@ -365,6 +503,8 @@ export interface Run {
   device_name: string;
   status: "queued" | "running" | "passed" | "failed" | "error" | "cancelled";
   flows: string[];
+  suite_dir: string | null; // Test Pilot's draft or shared suite; null = the app repo's own suite
+  headless?: boolean; // web runs: no browser window
   include_tags: string;
   exclude_tags: string;
   app_id: string;
@@ -378,6 +518,8 @@ export interface Run {
   ended_at: string | null;
   has_evidence: boolean;
   active: boolean;
+  admin?: RunAdmin | null;
+  also?: number[]; // starting runs: the other runs made for flows that need other admin settings
   results?: RunResult[];
 }
 
@@ -419,6 +561,16 @@ const json = (method: string, body: unknown): RequestInit => ({
   body: JSON.stringify(body),
 });
 
+/** What deleting a job removes; `blocked` says why it can't be deleted right now. */
+export interface DeletePreview {
+  runs: number;
+  flows: number;
+  suite_flows: number;
+  branch: string | null;
+  worktree: boolean;
+  blocked?: string | null;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(path, init);
   if (!res.ok) {
@@ -443,8 +595,11 @@ export const api = {
   job: (id: string) => request<Job>(`/api/jobs/${id}`),
   createJob: (form: FormData) => request<Job>("/api/jobs", { method: "POST", body: form }),
   cancel: (id: string) => request<{ ok: boolean }>(`/api/jobs/${id}/cancel`, { method: "POST" }),
-  retry: (id: string, step: string) =>
-    request<{ ok: boolean }>(`/api/jobs/${id}/steps/${step}/retry`, { method: "POST" }),
+  deletePreview: (id: string) => request<DeletePreview>(`/api/jobs/${id}/delete`),
+  deleteJob: (id: string) => request<DeletePreview & { deleted: string; name: string }>(`/api/jobs/${id}`, { method: "DELETE" }),
+  retry: (id: string, step: string, mode?: "all" | "resume") =>
+    request<{ ok: boolean }>(`/api/jobs/${id}/steps/${step}/retry${mode ? `?mode=${mode}` : ""}`, { method: "POST" }),
+  pause: (id: string) => request<{ ok: boolean }>(`/api/jobs/${id}/pause`, { method: "POST" }),
   events: (id: string, after = 0) => request<JobEvent[]>(`/api/jobs/${id}/events?after=${after}`),
   requirements: (id: string) => request<Requirement[]>(`/api/jobs/${id}/requirements`),
   gaps: (id: string) => request<Gap[]>(`/api/jobs/${id}/gaps`),
@@ -474,7 +629,7 @@ export const api = {
     request<Run>("/api/suite/runs", json("POST", body)),
   commitSuite: () => request<{ branch: string; commit: string; new_commit: boolean; files: number }>("/api/suite/commit", { method: "POST" }),
   bootDevice: (platform: Platform, id: string) => request<{ message: string }>("/api/devices/boot", json("POST", { platform, id })),
-  flows: (id: string) => request<{ suite: string; exists: boolean; flows: Flow[]; job_flows: JobFlow[] }>(`/api/jobs/${id}/flows`),
+  flows: (id: string) => request<{ suite: string; exists: boolean; flows: Flow[]; job_flows: JobFlow[]; web_only: boolean }>(`/api/jobs/${id}/flows`),
   flowYaml: (file: string) => request<{ file: string; yaml: string }>(`/api/flows/${file}`),
   builds: (id: string) =>
     request<Record<"ios" | "android", { app_id: string; has_build: boolean; file: string | null; version: string | null }>>(`/api/jobs/${id}/builds`),
@@ -486,11 +641,25 @@ export const api = {
   },
   runs: (id: string) => request<Run[]>(`/api/jobs/${id}/runs`),
   run: (runId: number) => request<Run>(`/api/runs/${runId}`),
+  saveSuiteFile: (jobId: string, path: string, text: string) =>
+    request<{ path: string; saved: boolean; issues: { rule: number; level: string; message: string; line: number | null }[]; priority_note?: string | null }>(
+      `/api/jobs/${jobId}/suite/file`, json("PUT", { path, text })),
+  testData: (jobId: string) => request<TestData>(`/api/jobs/${jobId}/testdata`),
+  saveTestData: (jobId: string, body: { values: Record<string, string>; lists: Record<string, string[]>; cases: Record<string, Record<string, string>> }) =>
+    request<TestData>(`/api/jobs/${jobId}/testdata`, json("PUT", body)),
+  fixResult: (resultId: number) => request<FixItem>(`/api/run-results/${resultId}/fix`, { method: "POST" }),
+  fixes: (jobId?: string) => request<FixItem[]>(`/api/fixes${jobId ? `?job_id=${jobId}` : ""}`),
+  cancelFix: (id: number) => request<{ ok: boolean }>(`/api/fixes/${id}/cancel`, { method: "POST" }),
   startRun: (
     id: string,
     body: { platform: Platform; device_id: string; flows: string[]; install_build: boolean; headless: boolean; source?: "job" },
   ) =>
     request<Run>(`/api/jobs/${id}/runs`, json("POST", body)),
+  adminSetup: (jobId: string) => request<AdminSetup>(`/api/jobs/${jobId}/admin-setup`),
+  saveAdminSetup: (jobId: string, body: { url?: string; normal?: Record<string, Record<string, string>> }) =>
+    request<AdminSetup>(`/api/jobs/${jobId}/admin-setup`, json("PUT", body)),
+  adminChanged: () => request<{ url: string; text: string }[]>("/api/admin-setup/changed"),
+  adminPutBack: (url: string) => request<{ ok: boolean }>("/api/admin-setup/put-back", json("POST", { url })),
   cancelRun: (runId: number) => request<{ ok: boolean }>(`/api/runs/${runId}/cancel`, { method: "POST" }),
   maestroStudio: () => request<{ ok: boolean; message: string }>("/api/tools/maestro-studio", { method: "POST" }),
   aiStatus: () => request<AiStatus>("/api/ai/status"),
@@ -507,6 +676,10 @@ export const api = {
     request<{ approved: string[]; dropped: string[]; resumed: boolean }>(`/api/jobs/${id}/generated/approve`, json("POST", { tc_ids })),
   setCodePath: (id: string, code_path: string | null) =>
     request<{ ok: boolean; code_path: string | null }>(`/api/jobs/${id}/code-path`, json("PATCH", { code_path })),
+  jobSuite: (id: string) => request<SuiteTree>(`/api/jobs/${id}/suite`),
+  suiteFile: (id: string, path: string) => request<SuiteFile>(`/api/jobs/${id}/suite/file?path=${encodeURIComponent(path)}`),
+  reviewFlow: (id: string, tc_id: string, approved: boolean) =>
+    request<GenFlow>(`/api/jobs/${id}/generated/review`, json("POST", { tc_id, approved })),
   generated: (id: string) => request<Generated>(`/api/jobs/${id}/generated`),
   setSelection: (id: string, tc_ids: string[], write: boolean) =>
     request<{ tc_ids: string[]; started: boolean }>(`/api/jobs/${id}/generated/selection`, json("PUT", { tc_ids, write })),

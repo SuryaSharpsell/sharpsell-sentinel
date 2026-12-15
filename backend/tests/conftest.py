@@ -58,6 +58,21 @@ def make_app_repo(root: Path) -> Path:
     return root
 
 
+def make_admin_repo(root: Path) -> Path:
+    """A throwaway admin panel repo: IDs in code, no Maestro suite yet, and an origin/main to branch from."""
+    import subprocess
+
+    code = root / "lib" / "core" / "utils"
+    code.mkdir(parents=True)
+    (code / "admin_semantics_ids.dart").write_text(
+        "abstract final class AdminSemanticsIds {\n  static const String home = 'admin_home';\n}\n")
+    (root / "lib" / "home.dart").write_text("Widget build() => Semantics(identifier: AdminSemanticsIds.home, child: x);\n")
+    for cmd in (["init", "-q", "-b", "main"], ["config", "user.email", "t@example.com"], ["config", "user.name", "T"],
+                ["add", "."], ["commit", "-q", "-m", "init"], ["update-ref", "refs/remotes/origin/main", "HEAD"]):
+        subprocess.run(["git", "-C", str(root), *cmd], check=True)
+    return root
+
+
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
     import sys
@@ -71,6 +86,9 @@ def isolated(tmp_path, monkeypatch):
     cfg = tmp_path / "config.toml"
     example = _re.sub(r'^review = true', 'review = false', example, flags=_re.M)  # the review gate has its own test
     example = _re.sub(r'^live_screen = true', 'live_screen = false', example, flags=_re.M)  # no maestro mcp in tests
+    admin = make_admin_repo(tmp_path / "admin-repo")
+    example, n = _re.subn(r'^repo_path = "[^"]*"', f'repo_path = "{admin}"', example, flags=_re.M)
+    assert n == 1  # tests never touch the real admin panel repo
     cfg.write_text(_re.sub(r'^app_repo_path = .*$', f'app_repo_path = "{repo}"', example, flags=_re.M))
     monkeypatch.setenv("TESTPILOT_CONFIG", str(cfg))
     wrapper = tmp_path / "maestro"
@@ -82,7 +100,7 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(dev_mod, "install_build", lambda *a: installs.append(a) or True)
     monkeypatch.setattr(dev_mod, "grant_notifications", lambda *a: True)
     monkeypatch.setattr(dev_mod, "boot", lambda platform, id: f"booting {id}")
-    for k in ("LOGIN_EMAIL", "LOGIN_OTP"):
+    for k in ("LOGIN_EMAIL", "LOGIN_OTP", "ADMIN_LOGIN_EMAIL", "ADMIN_LOGIN_OTP"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("TESTPILOT_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")

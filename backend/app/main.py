@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import generated, jobs, runs, suite, testcases, ws
+from app.api import admin_setup, fixes, generated, jobs, runs, suite, suite_review, testcases, testdata, ws
 from app.config import REPO_ROOT
 from app.db import get_engine
 from app.engine.pipeline import recover_interrupted_jobs
@@ -35,6 +35,14 @@ async def lifespan(app: FastAPI):
     from app.maestro.runner import recover_interrupted_runs
 
     recover_interrupted_runs()
+    from app.maestro.admin_setup import left_changed
+
+    for x in left_changed():  # the page shows a Put back button too
+        logging.getLogger("testpilot").warning("Admin settings left changed at %s. Normal: %s", x["url"], x["text"])
+    from app.engine import fixer
+
+    fixer.recover()
+    fixer.fixes.kick()
     yield
 
 
@@ -43,6 +51,10 @@ app.include_router(jobs.router)
 app.include_router(testcases.router)
 app.include_router(runs.router)
 app.include_router(generated.router)
+app.include_router(suite_review.router)
+app.include_router(fixes.router)
+app.include_router(testdata.router)
+app.include_router(admin_setup.router)
 app.include_router(suite.router)
 app.include_router(ws.router)
 

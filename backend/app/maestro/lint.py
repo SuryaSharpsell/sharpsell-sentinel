@@ -94,6 +94,13 @@ def _line_of(text: str, needle: str) -> int | None:
     return text.count("\n", 0, i) + 1 if i >= 0 else None
 
 
+CASE_ID_LIKE = re.compile(r"(?i)^TC-[A-Z0-9]+-\d+\w*$")
+
+
+def _slug(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", s.lower()).strip("_")
+
+
 def lint_text(text: str, *, file_name: str = "flow.yaml", tc_id: str | None = None, feature_key: str = "",
               requirement_ids: list[str] | None = None, subflow: bool = False, known_ids=None) -> list[Issue]:
     """known_ids: a semantics.IdSet of the app's IDs; None skips rule 9 (no ID list yet)."""
@@ -130,9 +137,22 @@ def lint_text(text: str, *, file_name: str = "flow.yaml", tc_id: str | None = No
         missing = [t for t in need if t not in tags]
         if missing:
             issues.append(Issue(2, "error", f"tags must include {', '.join(missing)}", _line_of(text, "tags")))
+        if tc_id:  # a case ID that isn't this case's (copied from an example or another flow) misleads reports
+            stray = [x for x in tags if CASE_ID_LIKE.match(x) and x not in need]
+            if stray:
+                issues.append(Issue(2, "error", f"tags hold {', '.join(stray)}, which isn't this case's ID ({tc_id}): remove it",
+                                    _line_of(text, "tags")))
 
     flat: list[tuple[str, object]] = []
     _walk(body, flat)
+    sends = bool(SEND_TAGS & set(tags))
+    if tc_id and not subflow:
+        for name, arg in flat:
+            shot = arg if isinstance(arg, str) else arg.get("path") if isinstance(arg, dict) else None
+            if name == "takeScreenshot" and shot and "${" not in str(shot) and re.match(r"(?i)tc[_-]", str(shot)) \
+                    and _slug(tc_id) not in _slug(str(shot)):
+                issues.append(Issue(2, "error", f"takeScreenshot {shot} names another case: use {_slug(tc_id)}",
+                                    _line_of(text, str(shot))))
     unknown: list[str] = []
     for name, arg in flat:
         if name in SELECTOR_CMDS or name == "scrollUntilVisible" or name == "extendedWaitUntil":
@@ -163,6 +183,19 @@ def lint_text(text: str, *, file_name: str = "flow.yaml", tc_id: str | None = No
             issues.append(Issue(4, "error", f"Fixed wait ({name}); use extendedWaitUntil with a timeout", _line_of(text, name)))
         if name == "extendedWaitUntil" and not (isinstance(arg, dict) and arg.get("timeout")):
             issues.append(Issue(4, "error", "extendedWaitUntil needs a timeout", _line_of(text, "extendedWaitUntil")))
+        if name == "inputText" and isinstance(arg, dict) and set(arg) - {"text", "label"}:
+            extra = ", ".join(sorted(set(arg) - {"text", "label"}))
+            issues.append(Issue(3, "error", f"inputText has no {extra}: it types into the field that has focus, so this types "
+                                "nothing. Tap the field first (- tapOn: id: ...), then - inputText: \"...\"",
+                                _line_of(text, "inputText")))
+        if name == "inputText" and sends:
+            v = str(arg.get("text", "") if isinstance(arg, dict) else arg)
+            if "${" not in v and re.fullmatch(r"\+?\d{10,13}", v.strip()):
+                issues.append(Issue(8, "error", f"This flow sends a real message, so it must not type a fixed number ({v}): "
+                                    "use test data: ${R_NEW_PHONE} for a number that must be new, ${R_PHONE} for an existing one", _line_of(text, v)))
+        if name == "inputText" and str(arg.get("text", "") if isinstance(arg, dict) else arg) == "":
+            issues.append(Issue(3, "error", "inputText \"\" types nothing (it doesn't clear the field): use - eraseText to clear it",
+                                _line_of(text, "inputText")))
         if name == "inputText" and isinstance(arg, (str, int)):
             v = str(arg)
             if "${" not in v and (EMAIL.search(v) or re.fullmatch(r"\d{4,8}", v)):
@@ -365,10 +398,41 @@ def subflow_issues(path: Path, text: str | None = None, known_ids=None) -> list[
     return issues
 
 
-def lint_file(path: Path, *, maestro: str | None = None, groups: bool = True, **kw) -> list[Issue]:
-    """groups: apply rule 10 (flows in a group folder with a start subflow)."""
+def coverage_issues(text: str, case_steps: list[str]) -> list[Issue]:
+    """Rule 11: every step of the test case is carried out by the flow. Each case step needs commands under its
+    `# Step N: ...` comment (a runFlow counts), or a `# Step N: not automated: <why>` saying why Maestro can't do it."""
+    from app.maestro import casemap, readable
+
+    steps = [s for s in case_steps if str(s).strip()]
+    if not steps:
+        return []
+    r = readable.read(text)
+    if r["error"]:
+        return []  # rule 0 reports it
+    m = casemap.link(steps, r["steps"])
+    if m["by"] != "comments":
+        return [Issue(11, "error", f"Mark each of the case's {len(steps)} steps with a `# Step N: <the step's words>` comment "
+                                   "above the commands that carry it out, so every step can be checked")]
+    out = []
+    for c in m["cases"]:
+        words = " ".join(str(steps[c["n"] - 1]).split())[:90]
+        if c["note"]:
+            out.append(Issue(11, "warning", f"Case step {c['n']} is not automated: {c['note'][:160]}"))
+        elif not c["lines"]:
+            out.append(Issue(11, "error", f"Case step {c['n']} (\"{words}\") has no commands. Add them under "
+                                          f"`# Step {c['n']}: ...`, or if Maestro truly can't do it write "
+                                          f"`# Step {c['n']}: not automated: <why>`"))
+    return out
+
+
+def lint_file(path: Path, *, maestro: str | None = None, groups: bool = True, case_steps: list[str] | None = None,
+              **kw) -> list[Issue]:
+    """groups: apply rule 10 (flows in a group folder with a start subflow). case_steps: apply rule 11 (every step
+    of the test case is in the flow)."""
     text = path.read_text(errors="replace")
     issues = lint_text(text, file_name=path.name, **kw) + subflow_issues(path, text, kw.get("known_ids"))
+    if case_steps and not kw.get("subflow") and not any(i.level == "error" and i.rule == 0 for i in issues):
+        issues += coverage_issues(text, case_steps)
     if groups and not any(i.rule == 0 for i in issues):
         if kw.get("subflow"):
             if path.name == START:

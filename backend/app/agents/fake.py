@@ -176,10 +176,15 @@ def agent(prompt: str, user: str, call_tool) -> str:
                 "    commands:\n      - launchApp\n")})
         tags = "".join(f"  - {t}\n" for t in [key, tc.group(1), *[r.strip() for r in reqs.split(",") if r.strip()]])
         marker = "# FAKE_FAIL\n" if flaky(tc.group(2)) else ""
+        block = user.split("\nSteps:\n", 1)[1].split("\nExpected:", 1)[0] if "\nSteps:\n" in user else ""
+        steps = re.findall(r"^\d+\. (.*)$", block, re.M)
+        mark = lambda n: f"# Step {n}: {steps[n - 1]}\n" if n <= len(steps) else ""  # rule 11
         flow = (f"# What it checks: {tc.group(2)} (placeholder flow from the offline fake AI)\n{marker}"
                 f"appId: ${{APP_ID}}\nname: \"{tc.group(1)}: {tc.group(2)[:60]}\"\ntags:\n{tags}---\n"
-                f"- runFlow: subflows/start.yaml\n- tapOn:\n    id: {ids[0]}\n- extendedWaitUntil:\n    visible:\n      id: {ids[-1]}\n"
-                f"    timeout: 10000\n- assertVisible:\n    id: {ids[-1]}\n")
+                f"{mark(1)}- runFlow: subflows/start.yaml\n{mark(2)}- tapOn:\n    id: {ids[0]}\n"
+                f"{mark(3)}- extendedWaitUntil:\n    visible:\n      id: {ids[-1]}\n"
+                f"    timeout: 10000\n- assertVisible:\n    id: {ids[-1]}\n"
+                + "".join(f"# Step {n}: not automated: placeholder from the offline fake AI\n" for n in range(4, len(steps) + 1)))
         call_tool("write_file", {"path": rel, "content": flow})
         return call_tool("lint_flow", {"path": rel}).splitlines()[0] + f": wrote {rel}"
     if prompt == "s7_fix_flow":

@@ -29,7 +29,19 @@ def get_engine():
 
         SQLModel.metadata.create_all(_engine)
         _add_missing_columns(_engine)
+        _retire_steps(_engine)
     return _engine
+
+
+def _retire_steps(engine) -> None:
+    """Step 8 (Run suite) became part of step 7: drop older jobs' rows for it and renumber the report step."""
+    with engine.begin() as conn:
+        if "jobstep" not in inspect(engine).get_table_names():
+            return
+        conn.execute(text("DELETE FROM jobstep WHERE step_key = 's8_run'"))
+        conn.execute(text('UPDATE jobstep SET "order" = 8 WHERE step_key = \'s9_report\''))
+        if "job" in inspect(engine).get_table_names():
+            conn.execute(text("UPDATE job SET current_step = 's9_report' WHERE current_step = 's8_run'"))
 
 
 def _add_missing_columns(engine) -> None:

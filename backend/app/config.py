@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import os
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+STARTER_SUITE = Path(__file__).resolve().parent / "maestro" / "starter_admin"
 
 
 @dataclass
@@ -18,6 +19,11 @@ class AppTarget:
     environments: list[str]
     ids: list[str]
     run_app_ids: dict[str, str] = field(default_factory=dict)  # platform -> APP_ID for flows
+    kind: str = "mobile"  # mobile: APK / iOS build / web URL | web: a web app with its own repo (the admin panel), URL only
+    repo_path: Path | None = None  # web: its repo, used instead of app_repo_path
+    code_path: str = ""  # web: folder step 5 searches for semantics IDs ("" = the whole repo)
+    base_branch: str = ""  # web: branch step 9 starts testpilot/<feature> from ("" = the repo's current HEAD)
+    login_env: dict[str, str] = field(default_factory=dict)  # name flows read -> env var that holds it for this app
 
 
 @dataclass
@@ -38,11 +44,13 @@ class Settings:
     keep_awake: bool = True  # caffeinate while a step or run works, so the Mac doesn't sleep mid-run
     live_screen: bool = True  # steps 6-7: the AI may look at the booted device through Maestro's MCP server
     git_base_branch: str = ""
+    login_env: dict[str, str] = field(default_factory=dict)  # set by for_app(): this app's own login variables
+    starter_suite: Path | None = None  # set by for_app(): the suite to start from when the repo has none yet
     flows_code_path: str = ""  # app-repo folder step 5 searches for semantics IDs ("" = the whole repo)
     flows_priorities: list[str] = field(default_factory=lambda: ["P0"])  # cases steps 6-7 pick by default
-    flows_max_cases: int = 10
+    flows_max_cases: int = 0  # 0: no limit
     flows_tries: int = 5  # step 7: failed runs (each followed by a fix) before a platform is blocked
-    flows_passes: int = 3  # step 7: passes in a row that make a flow passed
+    flows_passes: int = 2  # step 7: suite runs in a row a flow must pass to count as passed
     flows_review: bool = True  # step 7 waits until a person approves the flows step 6 wrote
     ai_routing: dict[str, str] = field(default_factory=lambda: {"plan": "claude", "write": "claude", "fast": "claude"})
     local_base_url: str = "http://127.0.0.1:11434/v1"  # any OpenAI-compatible server: Ollama, LM Studio, llama.cpp, MLX
@@ -52,9 +60,39 @@ class Settings:
     local_timeout: int = 900  # seconds the server may go silent (replies stream, so a slow but steady reply is fine)
     local_thinking: bool = False  # let reasoning models (Qwen3) think first: much slower, rarely better JSON here
 
+    def is_web_app(self, app: str) -> bool:
+        """A web app with its own repo (the admin panel): tested by URL only, never with an APK or iOS build."""
+        a = self.apps.get(app)
+        return bool(a and a.kind == "web")
+
+    def for_app(self, app: str) -> "Settings":
+        """The settings a job of this app works with. A web app has its own repo, suite, branch base and login; the
+        Sharpsell app (common, standalone, both) uses these settings as they are."""
+        if not self.is_web_app(app):
+            return self
+        a = self.apps[app]
+        return replace(self, app_repo_path=a.repo_path or self.app_repo_path, flows_code_path=a.code_path,
+                       git_base_branch=a.base_branch, login_env=a.login_env, starter_suite=STARTER_SUITE)
+
     @property
     def maestro_dir(self) -> Path:
         return self.app_repo_path / self.maestro_suite
+
+    @property
+    def suite_source(self) -> Path:
+        """Where a draft suite is copied from: the repo's suite, else the starter suite (web apps only)."""
+        if self.starter_suite and not (self.maestro_dir / "config.yaml").is_file():
+            return self.starter_suite
+        return self.maestro_dir
+
+    def flow_env(self) -> dict[str, str]:
+        """The variables passed to flows with -e (the ones that are set)."""
+        values = {n: os.environ.get(self.login_env.get(n, n)) for n in self.maestro_pass_env}
+        return {n: v for n, v in values.items() if v}
+
+    def missing_login(self) -> list[str]:
+        """This app's own login variables that aren't set in .env or the shell."""
+        return [v for v in self.login_env.values() if not os.environ.get(v)]
 
     @property
     def db_path(self) -> Path:
@@ -106,6 +144,11 @@ def get_settings() -> Settings:
             environments=list(a.get("environments", [])),
             ids=list(a.get("ids", [])),
             run_app_ids=dict(a.get("run_app_ids", {})),
+            kind=str(a.get("kind", "mobile")),
+            repo_path=_resolve(a["repo_path"], base) if a.get("repo_path") else None,
+            code_path=str(a.get("code_path", "")),
+            base_branch=str(a.get("base_branch", "")),
+            login_env={str(k): str(v) for k, v in a.get("login_env", {}).items()},
         )
         for key, a in raw.get("apps", {}).items()
     }
@@ -128,9 +171,9 @@ def get_settings() -> Settings:
         git_base_branch=raw.get("maestro", {}).get("base_branch", ""),
         flows_code_path=str(raw.get("flows", {}).get("code_path", "")),
         flows_priorities=list(raw.get("flows", {}).get("priorities", ["P0"])),
-        flows_max_cases=int(raw.get("flows", {}).get("max_cases", 10)),
+        flows_max_cases=int(raw.get("flows", {}).get("max_cases", 0)),
         flows_tries=int(raw.get("flows", {}).get("tries", 5)),
-        flows_passes=int(raw.get("flows", {}).get("passes", 3)),
+        flows_passes=int(raw.get("flows", {}).get("passes", 2)),
         flows_review=bool(raw.get("flows", {}).get("review", True)),
         ai_routing={"plan": "claude", "write": "claude", "fast": "claude",
                     **{k: str(v).strip().lower() for k, v in raw.get("ai", {}).items() if k in ("plan", "write", "fast")}},

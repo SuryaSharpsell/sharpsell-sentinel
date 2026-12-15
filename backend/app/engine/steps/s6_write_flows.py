@@ -20,7 +20,7 @@ from app.db.models import Flow, IdContract, now
 from app.engine.context import StepContext, StepError, StepResult
 from app.events import bus
 from app.engine.steps.s5_ids import id_set, missing_for
-from app.maestro import lint, live as live_screen
+from app.maestro import lint, live as live_screen, priority_tags
 from app.maestro.runner import maestro_bin
 from app.maestro.workspace import (feature_slug, group_slug, file_tools, flow_cases, flow_file, selected_tc_ids, sync_suite,
                                    web_wrapper)
@@ -82,7 +82,7 @@ def case_block(c: dict) -> str:
 
 def lint_case_file(root, rel: str, c: dict, feature_key: str, known_ids=None) -> list[lint.Issue]:
     return lint.lint_file(root / rel, maestro=maestro_bin(), tc_id=c["tc_id"], feature_key=feature_key,
-                          requirement_ids=c["requirement_ids"], known_ids=known_ids)
+                          requirement_ids=c["requirement_ids"], known_ids=known_ids, case_steps=c.get("steps") or [])
 
 
 def _run(ctx: StepContext) -> StepResult:
@@ -134,7 +134,9 @@ def _run(ctx: StepContext) -> StepResult:
         f = save_flow(f, path=rel, state="drafting", last_error=None, blocked_reason=None, approved_at=None)
         ctx.progress(f"Writing {c['tc_id']}: {c['title'][:60]}", n - 1, len(chosen))
         start = f"{slug}/subflows/start.yaml"
-        user = (f"Feature key: {job.feature_key}. Feature group: {c.get('group') or job.name}. Its folder in the suite: {slug}/\n"
+        note = ctx.app_note()
+        user = ((f"{note}\n\n" if note else "")
+                + f"Feature key: {job.feature_key}. Feature group: {c.get('group') or job.name}. Its folder in the suite: {slug}/\n"
                 f"Write the flow at: {rel}\n"
                 + (f"The group's start subflow {start} exists: read it and start your flow with it.\n" if (root / start).exists()
                    else f"The group has no start subflow yet: write {start} first (see 'The app keeps running between cases').\n")
@@ -161,9 +163,11 @@ def _run(ctx: StepContext) -> StepResult:
             if live:
                 live.close()
         errs = lint.errors(issues)
+        priority_tags.sync_file(root / rel, c.get("priority") or "")  # P0-P3 as a tag: the suite runs by priority
+        priority_tags.sync_admin(root / rel, c)  # the admin settings the case needs, for the run
         web_rel = None
         if not errs and web_url and "web" in c["platforms"]:
-            web_rel, text = web_wrapper(rel, c, web_url)
+            web_rel, text = web_wrapper(rel, c, web_url, panel=ctx.settings.is_web_app(job.app))
             (root / web_rel).parent.mkdir(parents=True, exist_ok=True)
             (root / web_rel).write_text(text)
         f = save_flow(f, state="blocked" if errs else "ready", blocked_reason="lint" if errs else None,
@@ -180,6 +184,7 @@ def _run(ctx: StepContext) -> StepResult:
                     + (f" · looked at {live.device['name']} {live.calls} time(s)" if live and live.calls else "")
                     + (f". {reply.strip().splitlines()[0][:200]}" if reply.strip() else ""),
                     data={"flow_id": f.id, "path": rel})
+    priority_tags.sync_job(job.id)  # flows kept from before get their case's priority tag too
     with session() as s:
         ready = s.exec(select(Flow).where(Flow.job_id == job.id, Flow.state.in_(["ready", "passed"]))).all()
     n_ready = sum(1 for r in ready if r.tc_id in {c["tc_id"] for c in chosen})
@@ -187,7 +192,8 @@ def _run(ctx: StepContext) -> StepResult:
         ctx.warn(f"{len(no_ids)} case(s) need semantics IDs the app doesn't have, so they get no flow: {', '.join(no_ids[:15])}"
                  + (" ..." if len(no_ids) > 15 else ""))
     if not n_ready:
-        raise StepError(f"No flow passed lint ({', '.join(blocked)})" + (f"; {len(no_ids)} case(s) miss IDs in the app" if no_ids else "")
+        raise StepError((f"No flow passed lint ({', '.join(blocked)})" + (f"; {len(no_ids)} case(s) miss IDs in the app" if no_ids else "")
+                         if blocked or not no_ids else f"No flow could be written: the app has no semantics IDs for all {len(no_ids)} case(s)")
                         + ". Open the Flows tab to see why, then Retry.")
     return StepResult("done", f"{n_ready} of {len(chosen)} flows ready for your review" + (f" · {len(blocked)} failed lint" if blocked else "")
                       + (f" · {len(no_ids)} miss IDs in the app" if no_ids else ""))

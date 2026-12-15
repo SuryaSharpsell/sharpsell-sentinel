@@ -1,0 +1,14 @@
+# Saves the Share config page. The edit button comes back only when the server accepted the save.
+appId: ${APP_ID}
+---
+- scrollUntilVisible:
+    element:
+      id: admin_share_config_save
+    direction: UP
+    timeout: 20000
+- tapOn:
+    id: admin_share_config_save
+- extendedWaitUntil:
+    visible:
+      id: admin_share_config_edit
+    timeout: 30000

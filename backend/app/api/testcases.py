@@ -15,6 +15,7 @@ from app.db.models import JobStep
 from app.engine.pipeline import pipeline
 from app.exporters.csv import to_csv
 from app.exporters.xlsx import to_xlsx
+from app.maestro import priority_tags
 from app.parsers.testcases import STANDARD, TestCaseParseError, parse_testcases
 from sqlmodel import select
 
@@ -59,12 +60,28 @@ def get_testcases(job_id: str, version: str | None = None):
         return {"version": None, "cases": [], "coverage": versions.coverage(job_id, [])}
     v = _version_or_404(job_id, version)
     cases = [versions.case_to_dict(c) for c in versions.cases(v.id)]
+    _admin_checks(job_id, cases)
     lv = versions.latest(job_id)
     return {
         "version": versions.version_to_dict(v, len(cases), lv.version_no if lv else None),
         "cases": cases,
         "coverage": versions.coverage(job_id, cases),
     }
+
+
+def _admin_checks(job_id: str, cases: list[dict]) -> None:
+    """Step 4: each case's Admin: lines that Test Pilot can't set up (unknown action or value), shown on the case."""
+    from app.config import get_settings
+    from app.maestro import admin_setup
+
+    if get_settings().is_web_app(_get_job(job_id).app) or not any(admin_setup.lines_in(c["preconditions"]) for c in cases):
+        return
+    actions = admin_setup.read_actions()
+    for c in cases:
+        lines = admin_setup.lines_in(c["preconditions"])
+        if lines:
+            needs, problems = admin_setup.parse(lines, actions)
+            c["admin"] = {"settings": admin_setup.describe(needs), "problems": problems}
 
 
 @router.post("/jobs/{job_id}/testcases")
@@ -78,7 +95,19 @@ def add_testcase(job_id: str, body: dict):
 def edit_testcase(case_id: int, body: dict):
     tc, v = _rule(versions._case_job, case_id)
     _guard_plan_not_running(v.job_id)
-    return _rule(versions.edit_case, case_id, body)
+    if "priority" in body and not versions.norm_priority(body["priority"]):
+        raise HTTPException(400, f"Priority must be one of {', '.join(versions.PRIORITIES)}")
+    out = _rule(versions.edit_case, case_id, body)
+    if "priority" in body or "preconditions" in body:
+        _sync_priority_tags(v.job_id)
+    return out
+
+
+def _sync_priority_tags(job_id: str) -> None:
+    """The flows' priority tags follow the plan. While the job runs, step 6 may be writing those files; it tags each
+    flow it writes, and the next edit or approval catches up the rest."""
+    if not pipeline.is_running(job_id):
+        priority_tags.sync_job(job_id)
 
 
 @router.delete("/testcases/{case_id}")
@@ -93,6 +122,7 @@ async def approve(job_id: str):
     _get_job(job_id)
     _guard_plan_not_running(job_id)
     v = _rule(versions.approve_latest, job_id)
+    _sync_priority_tags(job_id)
     with session() as s:
         st = s.exec(select(JobStep).where(JobStep.job_id == job_id, JobStep.step_key == "s4_review")).first()
     resumed = False

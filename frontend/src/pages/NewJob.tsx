@@ -14,12 +14,14 @@ export default function NewJob() {
 
   const [name, setName] = useState("");
   const [featureKey, setFeatureKey] = useState("");
-  const [app, setApp] = useState("common");
+  const [target, setTarget] = useState<"mobile" | "web">("mobile"); // the Sharpsell app, or the admin web app
+  const [mobileApp, setMobileApp] = useState("common");
   const [environment, setEnvironment] = useState("dev");
   const [dryRun, setDryRun] = useState(false);
   const [figmaLinks, setFigmaLinks] = useState("");
   const [prdLinks, setPrdLinks] = useState("");
   const [webUrl, setWebUrl] = useState("");
+  const [adminUrl, setAdminUrl] = useState("");
   const [ai, setAi] = useState<AiProvider | null>(null);
   const [prd, setPrd] = useState<File[]>([]);
   const [pngs, setPngs] = useState<File[]>([]);
@@ -29,9 +31,14 @@ export default function NewJob() {
   const [apk, setApk] = useState<File[]>([]);
   const [ios, setIos] = useState<File[]>([]);
 
+  const mobileApps = (meta?.apps ?? []).filter((a) => a.kind !== "web");
+  const adminApp = meta?.apps.find((a) => a.kind === "web");
+  const isAdmin = target === "web" && !!adminApp;
+  const app = isAdmin ? adminApp.key : mobileApp;
+
   const envs = useMemo(() => {
     if (!meta) return ["dev", "uat"];
-    const list = app === "both" ? meta.apps.flatMap((a) => a.environments) : meta.apps.find((a) => a.key === app)?.environments ?? [];
+    const list = app === "both" ? meta.apps.filter((a) => a.kind !== "web").flatMap((a) => a.environments) : meta.apps.find((a) => a.key === app)?.environments ?? [];
     return Array.from(new Set(list)).filter((e) => e !== "prod");
   }, [meta, app]);
 
@@ -46,14 +53,15 @@ export default function NewJob() {
       f.append("figma_links", figmaLinks);
       f.append("prd_links", prdLinks);
       f.append("web_url", webUrl);
+      if (!isAdmin && adminUrl.trim()) f.append("admin_url", adminUrl.trim());
       f.append("ai_provider", ai ?? "");
       f.append("source", source);
       prd.forEach((p) => f.append("prd", p));
       pngs.forEach((p) => f.append("figma_pngs", p));
       if (cases[0]) f.append("testcases", cases[0]);
       if (idList[0]) f.append("semantics_ids", idList[0]);
-      if (apk[0]) f.append("apk", apk[0]);
-      if (ios[0]) f.append("ios_app", ios[0]);
+      if (!isAdmin && apk[0]) f.append("apk", apk[0]);
+      if (!isAdmin && ios[0]) f.append("ios_app", ios[0]);
       return api.createJob(f);
     },
     onSuccess: (job) => {
@@ -68,7 +76,9 @@ export default function NewJob() {
     if (source === "prd" && !prd.length && !prdLinks.trim()) missing.push("PRD file or Notion link");
     if (source === "testcases" && !cases.length) missing.push("test case sheet");
     if (!figmaLinks.trim() && !pngs.length) missing.push("Figma link or PNGs");
-    if (!apk.length && !ios.length && !webUrl.trim()) missing.push("a build or web URL");
+    if (isAdmin) {
+      if (!webUrl.trim()) missing.push("admin web app URL");
+    } else if (!apk.length && !ios.length && !webUrl.trim()) missing.push("a build or web URL");
   }
 
   const submit = (e: FormEvent) => {
@@ -79,14 +89,30 @@ export default function NewJob() {
   return (
     <form onSubmit={submit} className="mx-auto max-w-3xl">
       <SetupChecks />
-      <Link to="/" className="text-sm text-slate-500 hover:text-slate-800">
-        ← Jobs
+      <Link to="/" className="text-sm font-medium text-slate-500 hover:text-brand-700">
+        ← All jobs
       </Link>
-      <h1 className="mt-2 text-2xl font-semibold tracking-tight">New job</h1>
-      <p className="mt-1 text-sm text-slate-500">One job = one feature. Fields marked * are required.</p>
+      <p className="eyebrow mt-4">New job</p>
+      <h1 className="mt-1 text-3xl font-extrabold tracking-tight">Test one feature, end to end</h1>
+      <p className="mt-1 text-sm text-slate-600">One job = one feature. Tell Test Pilot what to test and give it a build or a web URL; it plans, writes, runs and reports. Fields marked * are required.</p>
 
       <section className="card mt-6 space-y-4 p-5">
-        <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">Feature</h2>
+        <h2 className="flex items-center gap-2.5 text-base font-bold text-slate-900"><span className="flex h-7 w-7 items-center justify-center rounded-full bg-brand-600 text-sm text-white">1</span>Feature</h2>
+        {adminApp && (
+          <div role="radiogroup" aria-label="What do you want to test?">
+            <span className="label">What do you want to test?</span>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {([["mobile", "Sharpsell app", "The app sellers use, on Android, iOS or web"],
+                 ["web", adminApp.label, "The admin panel, in a desktop browser"]] as const).map(([k, label, hint]) => (
+                <button key={k} type="button" role="radio" aria-checked={target === k} onClick={() => setTarget(k)}
+                  className={`rounded-lg border px-3 py-2 text-left text-sm ${target === k ? "border-brand-400 bg-brand-50" : "border-slate-200 hover:bg-slate-50"}`}>
+                  <span className="block font-medium">{label}</span>
+                  <span className="text-xs text-slate-500">{hint}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         <div className="grid gap-4 sm:grid-cols-[1fr_160px]">
           <div>
             <label className="label" htmlFor="name">
@@ -110,21 +136,21 @@ export default function NewJob() {
           </div>
         </div>
         <div className="grid gap-4 sm:grid-cols-2">
-          <div>
-            <span className="label">App</span>
+          {!isAdmin && <div>
+            <span className="label">Which app?</span>
             <div className="flex gap-2">
-              {[...(meta?.apps ?? []), { key: "both", label: "Both" }].map((a) => (
+              {[...mobileApps, { key: "both", label: "Both" }].map((a) => (
                 <button
                   type="button"
                   key={a.key}
-                  onClick={() => setApp(a.key)}
-                  className={`btn flex-1 border ${app === a.key ? "border-indigo-500 bg-indigo-50 text-indigo-700" : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"}`}
+                  onClick={() => setMobileApp(a.key)}
+                  className={`btn flex-1 border ${app === a.key ? "border-brand-500 bg-brand-50 text-brand-700" : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"}`}
                 >
                   {a.label}
                 </button>
               ))}
             </div>
-          </div>
+          </div>}
           <div>
             <label className="label" htmlFor="env">
               Environment
@@ -149,14 +175,14 @@ export default function NewJob() {
       </section>
 
       <section className="card mt-4 space-y-4 p-5">
-        <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">Inputs</h2>
+        <h2 className="flex items-center gap-2.5 text-base font-bold text-slate-900"><span className="flex h-7 w-7 items-center justify-center rounded-full bg-brand-600 text-sm text-white">2</span>Inputs</h2>
         <div>
           <label className="label">Start from</label>
           <div className="flex flex-wrap gap-2">
             {([["prd", "PRD + Figma", "Test Pilot writes the test cases from the PRD"],
                ["testcases", "My test cases + Figma", "Your cases are the plan; Figma (and an optional PRD) show what they miss"]] as const).map(([k, label, hint]) => (
               <button key={k} type="button" onClick={() => setSource(k)}
-                className={`rounded-lg border px-3 py-2 text-left text-sm ${source === k ? "border-indigo-400 bg-indigo-50" : "border-slate-200 hover:bg-slate-50"}`}>
+                className={`rounded-lg border px-3 py-2 text-left text-sm ${source === k ? "border-brand-400 bg-brand-50" : "border-slate-200 hover:bg-slate-50"}`}>
                 <span className="block font-medium">{label}</span>
                 <span className="text-xs text-slate-500">{hint}</span>
               </button>
@@ -221,25 +247,37 @@ export default function NewJob() {
 
       <section className="card mt-4 space-y-4 p-5">
         <div>
-          <h2 className="text-sm font-semibold uppercase tracking-wide text-slate-500">Builds</h2>
-          <p className="hint">At least one is required. Used from step 7 on; step 1 checks the app ID.</p>
+          <h2 className="flex items-center gap-2.5 text-base font-bold text-slate-900"><span className="flex h-7 w-7 items-center justify-center rounded-full bg-brand-600 text-sm text-white">3</span>{isAdmin ? adminApp.label : "Builds"}</h2>
+          <p className="hint">
+            {isAdmin
+              ? "Tested in Chrome from its URL; no APK or iOS build needed. Use a test company: admin tests change its settings."
+              : "At least one is required. Used from step 7 on; step 1 checks the app ID."}
+          </p>
         </div>
-        <div className="grid gap-4 sm:grid-cols-2">
+        {!isAdmin && <div className="grid gap-4 sm:grid-cols-2">
           <FilePick label="Android APK" accept=".apk" files={apk} onChange={setApk} />
           <FilePick label="iOS simulator .app (zipped)" accept=".zip,.ipa" hint="Zip the .app folder. An IPA won't run on the Simulator." files={ios} onChange={setIos} />
-        </div>
+        </div>}
         <div>
           <label className="label" htmlFor="web">
-            Web URL
+            Web URL {isAdmin && !dryRun && <span className="text-red-500">*</span>}
           </label>
-          <input id="web" className="input" placeholder="https://dev.sharpsell.ai/..." value={webUrl} onChange={(e) => setWebUrl(e.target.value)} />
+          <input id="web" className="input" placeholder={isAdmin ? "https://<company host>/admin/" : "https://dev.sharpsell.ai/..."} value={webUrl} onChange={(e) => setWebUrl(e.target.value)} />
+          {isAdmin && <p className="hint">Paste the normal link. Test Pilot adds #e2e=1, which lets Maestro read the page; the deployed panel must have that switch.</p>}
         </div>
+        {!isAdmin && adminApp && (
+          <div>
+            <label className="label" htmlFor="admin-url">Admin web app URL (optional)</label>
+            <input id="admin-url" className="input" placeholder="https://<company host>/admin/" value={adminUrl} onChange={(e) => setAdminUrl(e.target.value)} />
+            <p className="hint">For cases that need admin settings first, such as a source being Locked. Test Pilot sets them in a hidden browser before the app starts, then puts them back. Use the test seller's company. You can add it later on the Run &amp; fix tab.</p>
+          </div>
+        )}
       </section>
 
       <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
         <label className="flex items-center gap-2 text-sm text-slate-700">
           <input type="checkbox" className="h-4 w-4 rounded border-slate-300" checked={dryRun} onChange={(e) => setDryRun(e.target.checked)} />
-          Dry run: walk through all 9 steps with stubs (no AI, no uploads needed)
+          Dry run: walk through all 8 steps with stubs (no AI, no uploads needed)
         </label>
         <div className="flex items-center gap-3">
           {missing.length > 0 && <span className="text-xs text-slate-500">Still needed: {missing.join(", ")}</span>}

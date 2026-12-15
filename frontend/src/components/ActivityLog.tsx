@@ -65,7 +65,7 @@ export function ActivityLog({ events, connected }: { events: JobEvent[]; connect
       </div>
       {!follow && (
         <button
-          className="border-t border-slate-100 py-1.5 text-xs text-indigo-600 hover:bg-slate-50"
+          className="border-t border-slate-100 py-1.5 text-xs text-brand-600 hover:bg-slate-50"
           onClick={() => setFollow(true)}
         >
           Jump to latest

@@ -1,0 +1,83 @@
+# Action: set source
+# Does: Turns a CommWiz share source on or off, and sets its recipient mode and whether sellers may edit the recipient's name (Company Settings > Share Config > Sources Config).
+# Key: SOURCE (the source's key in the panel, e.g. manual, lms, campaign)
+# Values: ENABLED=on|off, MODE=open|existing_only|locked, ALIAS=yes|no
+# Never: SOURCE=manual MODE=locked (the panel doesn't offer Locked for Manual)
+appId: ${APP_ID}
+---
+- runFlow: ../subflows/open_share_config.yaml
+- tapOn:
+    id: admin_share_config_edit
+- runFlow: ../subflows/to_top.yaml
+- scrollUntilVisible:
+    element:
+      id: admin_share_config_source_${SOURCE}_enabled_(on|off)
+    direction: DOWN
+    speed: 80  # short steps (about 400 px on web): a long one jumps a control past the visible area
+    timeout: 30000
+# Recipient mode and alias: open the dropdown, pick the option. Skipped when it already has the value.
+- runFlow:
+    when:
+      true: ${MODE != ''}
+      notVisible:
+        id: admin_share_config_source_${SOURCE}_mode_${MODE}
+    commands:
+      - tapOn:
+          id: admin_share_config_source_${SOURCE}_mode_.*
+      - tapOn:
+          id: admin_share_config_option_${MODE}
+      - extendedWaitUntil:
+          visible:
+            id: admin_share_config_source_${SOURCE}_mode_${MODE}
+          timeout: 10000
+- runFlow:
+    when:
+      true: ${ALIAS != ''}
+      notVisible:
+        id: admin_share_config_source_${SOURCE}_alias_${ALIAS}
+    commands:
+      - tapOn:
+          id: admin_share_config_source_${SOURCE}_alias_.*
+      - tapOn:
+          id: admin_share_config_option_${ALIAS}
+      - extendedWaitUntil:
+          visible:
+            id: admin_share_config_source_${SOURCE}_alias_${ALIAS}
+          timeout: 10000
+# Turning a source off asks for confirmation. The panel keeps at least one source on.
+- runFlow:
+    when:
+      true: ${ENABLED != ''}
+      notVisible:
+        id: admin_share_config_source_${SOURCE}_enabled_${ENABLED}
+    commands:
+      - tapOn:
+          id: admin_share_config_source_${SOURCE}_enabled_(on|off)
+      - runFlow:
+          when:
+            true: ${ENABLED == 'off'}
+          file: ../subflows/confirm_change.yaml
+      - extendedWaitUntil:
+          visible:
+            id: admin_share_config_source_${SOURCE}_enabled_${ENABLED}
+          timeout: 10000
+- takeScreenshot: set_source_${SOURCE}
+- runFlow: ../subflows/save_share_config.yaml
+- runFlow:
+    when:
+      true: ${MODE != ''}
+    file: ../subflows/check_saved.yaml
+    env:
+      ID: admin_share_config_source_${SOURCE}_mode_${MODE}
+- runFlow:
+    when:
+      true: ${ALIAS != ''}
+    file: ../subflows/check_saved.yaml
+    env:
+      ID: admin_share_config_source_${SOURCE}_alias_${ALIAS}
+- runFlow:
+    when:
+      true: ${ENABLED != ''}
+    file: ../subflows/check_saved.yaml
+    env:
+      ID: admin_share_config_source_${SOURCE}_enabled_${ENABLED}

@@ -71,7 +71,8 @@ def rebuild(settings: Settings | None = None) -> dict:
     dst.mkdir(parents=True, exist_ok=True)
     groups: dict[str, dict] = {}
     with session() as s:
-        jobs = s.exec(select(Job).where(Job.id != SUITE_JOB).order_by(Job.created_at)).all()
+        jobs = [j for j in s.exec(select(Job).where(Job.id != SUITE_JOB).order_by(Job.created_at)).all()
+                if not st.is_web_app(j.app)]  # the admin panel's flows belong to its own repo, not the app's suite
         flows_by_job = {j.id: s.exec(select(Flow).where(Flow.job_id == j.id, Flow.state == "passed")).all() for j in jobs}
 
     # Group folders are rewritten from scratch; the rest is the app repo's suite

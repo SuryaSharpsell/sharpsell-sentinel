@@ -1,4 +1,5 @@
-"""Step 8: run the job's suite the way run_report.sh does, on each platform the job has a build for and a booted
+"""The app repo's default suite for a job with no flows of its own (it used to be step 8; step 7 runs a job's
+own flows as suite runs now). Runs the job's suite the way run_report.sh does, on each platform the job has a build for and a booted
 device (web when it has a web URL), and save the results (run_results). The suite is the flows step 7 passed,
 from the draft suite; a job without any runs the app repo's default suite. Failing flows don't fail the step;
 no device does."""
@@ -28,6 +29,8 @@ def passed_flows(ctx: StepContext) -> list[Flow]:
 async def run(ctx: StepContext) -> StepResult:
     if not maestro_bin():
         raise StepError("Maestro CLI not found. Install it (curl -Ls https://get.maestro.mobile.dev | bash), then Retry.")
+    if ctx.settings.is_web_app(ctx.job.app):
+        raise StepError("This job has no flows to run. Pick cases on the Flows tab and write their flows (step 6), then Retry.")
     if not ctx.settings.maestro_dir.is_dir():
         raise StepError(f"Maestro suite not found at {ctx.settings.maestro_dir}. Fix app_repo_path in config.toml, then Retry.")
     job = ctx.job
@@ -60,7 +63,7 @@ async def run(ctx: StepContext) -> StepResult:
         if mine and not files:
             ctx.warn(f"No passed flow runs on {PLATFORM_LABEL[p]}, so it is skipped")
             continue
-        r = Run(job_id=job.id, platform=p, device_id=dev["id"], device_name=dev["name"], source="s8_run",
+        r = Run(job_id=job.id, platform=p, device_id=dev["id"], device_name=dev["name"], source="s7_suite",
                 suite_dir=suite, flows_json=json.dumps(files), headless=p == "web" and bool(mine),
                 app_id=app_id_for(job, p) if p != "web" else "")
         with session() as s:

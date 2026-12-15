@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { PlainError } from "../components/PlainError";
 import { api, type Job, type Platform, type Report, type ReportFlow } from "../api/client";
 import { TYPE_LABEL } from "../components/caseMeta";
 import { Empty, ErrorNote, timeAgo } from "../components/ui";
@@ -10,13 +11,14 @@ const CAUSE_LABEL: Record<string, string> = {
   test_data: "test data",
   environment: "environment",
   lint: "lint",
+  admin_setup: "admin setup failed",
 };
 const STATE_STYLE: Record<string, string> = {
   passed: "bg-emerald-50 text-emerald-700",
   blocked: "bg-red-50 text-red-700",
 };
 
-/** Step 9's report: plan, flows with each one's latest evidence, the step 8 runs and the manual cases. */
+/** The report (step 8): plan, flows with each one's latest evidence, step 7's suite runs and the manual cases. */
 export default function JobReport({ job }: { job: Job }) {
   const s9 = job.steps?.find((s) => s.key === "s9_report");
   const { data: report, error, isLoading } = useQuery({
@@ -26,7 +28,7 @@ export default function JobReport({ job }: { job: Job }) {
     retry: false,
   });
   if (!s9 || (s9.status !== "done" && s9.status !== "failed"))
-    return <Empty title="No report yet">Step 9 writes the report once the suite has run (step 8).</Empty>;
+    return <Empty title="No report yet">Step 8 writes the report once step 7 has run the suite.</Empty>;
   if (error) return <ErrorNote error={error} />;
   if (isLoading || !report) return null;
 
@@ -59,7 +61,7 @@ export default function JobReport({ job }: { job: Job }) {
         />
         <Tile label="Flows passed" value={`${passed} / ${report.flows.length}`} note={blockedNote(report.flows)} />
         <Tile
-          label="Suite run (step 8)"
+          label="Suite run (step 7)"
           value={report.runs.map((r) => `${r.passed}/${r.passed + r.failed}`).join(" · ") || "-"}
           note={report.runs.map((r) => `${PLATFORM_LABEL[r.platform]} · ${r.device}`).join(" · ") || "No run"}
         />
@@ -98,7 +100,7 @@ export default function JobReport({ job }: { job: Job }) {
       )}
 
       <div className="card overflow-hidden">
-        <h3 className="border-b border-slate-100 px-4 py-2.5 text-sm font-semibold">Suite runs (step 8)</h3>
+        <h3 className="border-b border-slate-100 px-4 py-2.5 text-sm font-semibold">Suite runs (step 7, before any fix)</h3>
         {report.runs.length ? (
           <ul className="divide-y divide-slate-100 text-sm">
             {report.runs.map((r) => (
@@ -125,7 +127,7 @@ export default function JobReport({ job }: { job: Job }) {
             {report.manual.map((c) => (
               <li key={c.id} className="px-4 py-2.5">
                 <p>
-                  <span className="mr-2 font-mono text-xs text-indigo-600">{c.id}</span>
+                  <span className="mr-2 font-mono text-xs text-brand-600">{c.id}</span>
                   {c.title} <span className="text-xs text-slate-500">({TYPE_LABEL[c.type] ?? c.type})</span>
                 </p>
                 <p className="mt-0.5 text-xs text-slate-500">{c.reason}</p>
@@ -162,10 +164,10 @@ function FlowRow({ f, evidence }: { f: ReportFlow; evidence: Report["evidence"] 
     <tr className="align-top">
       <td className="px-4 py-2.5">
         <p>
-          <span className="mr-2 font-mono text-xs text-indigo-600">{f.tc_id}</span>
+          <span className="mr-2 font-mono text-xs text-brand-600">{f.tc_id}</span>
           {f.title}
         </p>
-        {f.state === "blocked" && reason && <p className="mt-0.5 text-xs text-slate-500">{reason}</p>}
+        {f.state === "blocked" && reason && <div className="mt-0.5"><PlainError compact error={reason} /></div>}
       </td>
       <td className="whitespace-nowrap px-3 py-2.5">
         <span className={`rounded-full px-2 py-0.5 text-xs font-medium ${STATE_STYLE[f.state] ?? "bg-slate-100 text-slate-600"}`}>{f.state}</span>
@@ -192,7 +194,7 @@ function FlowRow({ f, evidence }: { f: ReportFlow; evidence: Report["evidence"] 
 function EvidenceLink({ runId, evidence, label }: { runId: number; evidence: Report["evidence"]; label: string }) {
   if (!evidence[String(runId)]) return <span className="text-xs text-slate-400">{label} (no evidence)</span>;
   return (
-    <a className="text-xs text-indigo-600 hover:underline" href={`/api/runs/${runId}/files/evidence.html`} target="_blank" rel="noreferrer">
+    <a className="text-xs text-brand-600 hover:underline" href={`/api/runs/${runId}/files/evidence.html`} target="_blank" rel="noreferrer">
       {label}
     </a>
   );

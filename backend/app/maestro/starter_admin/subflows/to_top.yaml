@@ -1,0 +1,10 @@
+# Scroll Share config to its top, so the next scrollUntilVisible DOWN brings a control in from the bottom edge
+# (scrolling up instead stops with it under the sticky page header, where a tap lands on the header).
+appId: ${APP_ID}
+---
+- repeat:
+    times: 4
+    commands:
+      - swipe:
+          direction: DOWN
+          duration: 400

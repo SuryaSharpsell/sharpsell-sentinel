@@ -36,6 +36,7 @@ from app.db.models import PrdGap, Requirement
 from app import versions
 from app.engine.context import StepContext, StepError, StepResult
 from app.engine.steps.s2_requirements import _screens_context
+from app.maestro import admin_setup
 
 BATCH = 8  # requirements per AI call; keeps each reply well under max_tokens
 MAX_TOKENS = 32000
@@ -101,7 +102,7 @@ def _uploaded_block(cases: list[dict], full: bool = False) -> str:
         if full and c.get("priority"):
             line += f"\n  Priority: {c['priority']}"
         if c["preconditions"]:
-            line += f"\n  Preconditions: {c['preconditions'][:200]}"
+            line += f"\n  Preconditions: {c['preconditions'][:600 if full else 200]}"
         line += f"\n  Steps: {steps}\n  Expected: {c['expected'][:300]}"
         if full and c["notes"]:
             line += f"\n  Notes: {c['notes'][:300]}"
@@ -129,6 +130,11 @@ def _groups_block() -> str:
     return ("Feature groups already in use: " + ", ".join(names)) if names else ""
 
 
+def _admin_block(ctx: StepContext) -> str:
+    """The admin settings a case may ask for, when the app job has an admin web app URL."""
+    return admin_setup.prompt_note(ctx.settings) if admin_setup.job_url(ctx.job_id) else ""
+
+
 def _run(ctx: StepContext) -> StepResult:
     if ctx.job.source == "testcases":
         return _from_cases(ctx)
@@ -144,8 +150,10 @@ def _run(ctx: StepContext) -> StepResult:
     uploaded_ids = {c["tc_id"] for c in uploaded}
 
     context = "\n\n".join(x for x in [
+        ctx.app_note(),
         f"Feature key: {feat}. App: {job.app}. {_platforms(ctx)}",
         _groups_block(),
+        _admin_block(ctx),
         _screens_context(ctx.job_id),
         _answers(ctx.job_id),
         ("Test cases the QA team already wrote:\n" + _uploaded_block(uploaded)) if uploaded else "",
@@ -173,8 +181,9 @@ def _run(ctx: StepContext) -> StepResult:
     if leftover:
         ctx.check_cancel()
         ctx.progress(f"Placing {len(leftover)} uploaded case(s) the plan didn't use yet", total - 1, total)
+        admin = f"{_admin_block(ctx)}\n\n".lstrip()
         req_list = "\n".join(f"- {r.req_id}: {r.title}" for r in reqs)
-        out, _ = _ask(ctx, "s3_uploaded", f"Requirements:\n{req_list}\n\nUploaded test cases to place:\n{_uploaded_block(leftover, full=True)}")
+        out, _ = _ask(ctx, "s3_uploaded", f"{admin}Requirements:\n{req_list}\n\nUploaded test cases to place:\n{_uploaded_block(leftover, full=True)}")
         collected.extend(out.cases)
         dropped.update({d.id: d.reason for d in out.dropped_uploaded if d.id in uploaded_ids})
         ctx.log(f"Uploaded cases: {len(out.cases)} added to the plan, {len(out.dropped_uploaded)} dropped as duplicates")
@@ -234,6 +243,9 @@ def _run(ctx: StepContext) -> StepResult:
 
 
 CASES_BATCH = 10  # uploaded cases per s3_cases call
+RETRY_BATCH = 3  # cases per call when asking again for the ones a reply left out
+UNSORTED = ("Test Pilot couldn't sort this case: the AI left it out of its replies twice. "
+            "Set its type (and platforms) here before approving the plan.")
 
 
 def _from_cases(ctx: StepContext) -> StepResult:
@@ -246,8 +258,10 @@ def _from_cases(ctx: StepContext) -> StepResult:
     reqs = _requirements(ctx.job_id)
     by_id = {c["tc_id"]: c for c in uploaded}
     context = "\n\n".join(x for x in [
+        ctx.app_note(),
         f"Feature key: {job.feature_key}. App: {job.app}. {_platforms(ctx)}",
         _groups_block(),
+        _admin_block(ctx),
         _screens_context(ctx.job_id),
         ("Requirements from the PRD:\n" + "\n".join(f"- {r.req_id}: {r.title}" for r in reqs)) if reqs else "",
     ] if x)
@@ -264,7 +278,23 @@ def _from_cases(ctx: StepContext) -> StepResult:
                 prepared[c.from_uploaded] = c
         missing = [c["tc_id"] for c in batch if c["tc_id"] not in prepared]
         ctx.log(f"Part {i} of {len(batches)}: {len(batch) - len(missing)} case(s) prepared" + (" (reused from the last run)" if reused else "")
-                + (f"; {len(missing)} kept as uploaded: {', '.join(missing[:8])}" if missing else ""))
+                + (f"; {len(missing)} left out, asked again below" if missing else ""))
+    # A model (local ones especially) may answer for only some of a batch: ask again, a few cases at a time.
+    left = [c for c in uploaded if c["tc_id"] not in prepared]
+    for k in range(0, len(left), RETRY_BATCH):
+        ctx.check_cancel()
+        part = left[k : k + RETRY_BATCH]
+        ctx.progress(f"Preparing left-out cases {part[0]['tc_id']} to {part[-1]['tc_id']}", len(batches) - 1, total)
+        out, _ = _ask(ctx, "s3_cases", f"{context}\n\nTest cases to prepare:\n{_uploaded_block(part, full=True)}")
+        for c in out.cases:
+            if c.from_uploaded in by_id and c.from_uploaded not in prepared:
+                prepared[c.from_uploaded] = c
+    unsorted = [c["tc_id"] for c in uploaded if c["tc_id"] not in prepared]
+    if left:
+        ctx.log(f"Asked again for {len(left)} left-out case(s): {len(left) - len(unsorted)} prepared")
+    if unsorted:
+        ctx.warn(f"{len(unsorted)} case(s) still unsorted, saved as manual until you set their type: {', '.join(unsorted[:12])}"
+                 + (" and more" if len(unsorted) > 12 else ""))
 
     # What the plan misses: Figma screens, and requirements with no case when there is a PRD
     ctx.check_cancel()
@@ -291,6 +321,8 @@ def _from_cases(ctx: StepContext) -> StepResult:
 
     for tc_id, c in by_id.items():
         raw = prepared[tc_id].model_dump(exclude={"from_uploaded"}) if tc_id in prepared else c
+        if tc_id not in prepared and not raw.get("type"):  # never a case with no type: steps 5-7 would skip it unseen
+            raw = {**raw, "type": "manual_assisted", "reason": UNSORTED}
         keep = re.search(r"[A-Za-z]", tc_id) and not re.fullmatch(r"U-\d+", tc_id) and tc_id not in used_ids
         new_id = tc_id if keep else versions.next_tc_id(job.feature_key, used_ids + list(by_id))
         used_ids.append(new_id)
@@ -364,7 +396,7 @@ def _review(ctx: StepContext, cases: list[CaseItem], reqs: list[Requirement]) ->
             req_text = "\n".join(f"  {r}: {by_id[r].title}. {by_id[r].text[:300]}" for r in c.requirement_ids if r in by_id)
             blocks.append(f"Case {n}: {c.title}\n  Steps: {' > '.join(c.steps)[:500]}\n  Expected: {c.expected[:300]}"
                           f"\n  Requirement:\n{req_text}")
-        user = "\n\n".join(blocks) + ("\n\nOpen questions about these requirements:\n" + "\n".join(f"- {q}" for q in open_qs)
+        user = "\n\n".join([*filter(None, [ctx.app_note()]), *blocks]) + ("\n\nOpen questions about these requirements:\n" + "\n".join(f"- {q}" for q in open_qs)
                                         if open_qs else "\n\nOpen questions about these requirements: none.")
         user += f"\n\nThere are {len(batch)} cases: reply with all {len(batch)} in the `cases` list, numbered 1 to {len(batch)}."
         out, _ = _ask(ctx, "s3_classify", user, ClassifyOut)

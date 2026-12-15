@@ -29,7 +29,7 @@ class Job(SQLModel, table=True):
     feature_key: str  # e.g. "CW" -> REQ-CW-01, TC-CW-001
     code_path: str | None = None  # app-repo folder with this feature's code (step 5); None = config [flows] code_path
     ai_provider: str | None = None  # claude | local for every AI call of this job; None = config [ai] per kind
-    app: str  # common | standalone | both
+    app: str  # common | standalone | both | admin (the admin web app)
     environment: str
     dry_run: bool = False
     source: str = "prd"  # prd: plan written from the PRD | testcases: the uploaded test cases are the plan
@@ -42,7 +42,7 @@ class Job(SQLModel, table=True):
 class Input(SQLModel, table=True):
     id: int | None = Field(default=None, primary_key=True)
     job_id: str = Field(index=True, foreign_key="job.id")
-    kind: str  # prd | figma_link | figma_png | testcases | apk | ios_app | web_url
+    kind: str  # prd | figma_link | figma_png | testcases | apk | ios_app | web_url | admin_url (app jobs: the panel with the settings)
     filename: str | None = None
     path: str | None = None
     url: str | None = None
@@ -181,6 +181,8 @@ class Run(SQLModel, table=True):
     exit_code: int | None = None
     error: str | None = None
     report_dir: str | None = None
+    admin_url: str | None = None  # the admin panel whose settings the flows need; None = the job's own (Suite page runs)
+    admin_json: str = ""  # what happened to the admin settings before the run (runner._admin_setup)
     created_at: datetime = Field(default_factory=now)
     started_at: datetime | None = None
     ended_at: datetime | None = None
@@ -198,6 +200,28 @@ class RunResult(SQLModel, table=True):
     error: str | None = None
     screenshot_path: str | None = None  # failure shot, else the flow's own takeScreenshot
     evidence_dir: str | None = None
+
+
+class FixItem(SQLModel, table=True):
+    """One failed flow from any run (a job's Runs tab, the Suite page) queued for the AI to fix: re-run it on its
+    own first; if it still fails, fix it until it passes [flows] passes runs in a row on its own, or give up."""
+
+    id: int | None = Field(default=None, primary_key=True)
+    job_id: str = Field(index=True, foreign_key="job.id")  # the flow's own job (its draft suite holds the file)
+    flow_id: int = Field(foreign_key="flow.id")
+    tc_id: str = ""
+    platform: str
+    device_id: str
+    device_name: str = ""
+    source_run_id: int | None = None  # the run the failure came from
+    source_result_id: int | None = None
+    status: str = "queued"  # queued | running | fixed | not_reproduced | blocked | cancelled | error
+    cause: str | None = None  # when blocked: missing_id | app_bug | test_data | environment | lint
+    reason: str | None = None
+    tries: int = 0  # AI fixes made
+    run_ids_json: str = "[]"
+    created_at: datetime = Field(default_factory=now)
+    updated_at: datetime = Field(default_factory=now)
 
 
 class IdContract(SQLModel, table=True):
@@ -226,7 +250,7 @@ class Flow(SQLModel, table=True):
     state: str = "drafting"  # drafting | ready | running | fixing | passed | blocked
     attempts: int = 0  # fixes made in step 7, all platforms
     last_error: str | None = None
-    blocked_reason: str | None = None  # missing_id | app_bug | test_data | environment | lint
+    blocked_reason: str | None = None  # missing_id | app_bug | test_data | environment | lint | admin_setup
     lint_json: str = "[]"
     platform_results_json: str = "{}"  # platform -> {status, passes, tries, run_id, error}
     approved_at: datetime | None = None  # a person approved the YAML; step 7 runs only approved flows

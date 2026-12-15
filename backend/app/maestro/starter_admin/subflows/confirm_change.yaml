@@ -1,0 +1,15 @@
+# The "I understand this and would like to continue" dialog the panel shows for some changes.
+appId: ${APP_ID}
+---
+- extendedWaitUntil:
+    visible:
+      id: admin_share_config_confirm_check
+    timeout: 10000
+- tapOn:
+    id: admin_share_config_confirm_check
+- tapOn:
+    id: admin_share_config_confirm_continue
+- extendedWaitUntil:
+    notVisible:
+      id: admin_share_config_confirm_continue
+    timeout: 10000

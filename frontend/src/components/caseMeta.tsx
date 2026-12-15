@@ -49,7 +49,7 @@ export function TypeBadge({ type }: { type: string }) {
     <span
       title={TYPE_HELP[type]}
       className={`inline-flex whitespace-nowrap rounded-md px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset ${
-        manual ? "bg-amber-50 text-amber-800 ring-amber-200" : "bg-indigo-50 text-indigo-700 ring-indigo-200"
+        manual ? "bg-amber-50 text-amber-800 ring-amber-200" : "bg-brand-50 text-brand-700 ring-brand-200"
       }`}
     >
       {TYPE_LABEL[type] ?? type}

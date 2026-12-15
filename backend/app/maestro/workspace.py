@@ -41,7 +41,7 @@ def suite_root(settings: Settings, job_id: str) -> Path:
 def sync_suite(settings: Settings, job_id: str, slugs: set[str] | str) -> Path:
     """Refresh the copy from the app repo, keeping the job's own (group) folders."""
     slugs = {slugs} if isinstance(slugs, str) else slugs
-    src, dst = settings.maestro_dir, suite_root(settings, job_id)
+    src, dst = settings.suite_source, suite_root(settings, job_id)
     if not src.is_dir():
         raise FileNotFoundError(f"Maestro suite not found at {src}")
     dst.mkdir(parents=True, exist_ok=True)
@@ -62,9 +62,16 @@ def flow_file(slug: str, tc_id: str) -> str:
     return f"{slug}/{re.sub(r'[^a-z0-9]+', '_', tc_id.lower()).strip('_')}.yaml"
 
 
-def web_wrapper(flow_rel: str, case: dict, web_url: str) -> tuple[str, str]:
+def panel_url(web_url: str) -> str:
+    """The admin panel's start URL with its test switch. The switch goes after `#`: the panel uses path URLs and its
+    router rejects one with a query (`/splash?e2e=1` is its invalid-path page), but never sees the fragment."""
+    return web_url.strip().split("#")[0] + "#e2e=1"
+
+
+def web_wrapper(flow_rel: str, case: dict, web_url: str, panel: bool = False) -> tuple[str, str]:
     """(path, text) of the web version: sets url: and APP_ID to the site and runs the mobile flow, like the
-    suite's own web/ wrappers. The URL keeps ?e2e=1 and `r=app/#/splash` (see the suite README)."""
+    suite's own web/ wrappers. The URL keeps ?e2e=1 and `r=app/#/splash` (see the suite README).
+    `panel`: the admin panel instead, which opens at panel_url()."""
     slug, name = flow_rel.split("/", 1)
     base = web_url.split("#")[0]
     if "e2e=1" not in base:
@@ -72,9 +79,12 @@ def web_wrapper(flow_rel: str, case: dict, web_url: str) -> tuple[str, str]:
     if "r=app/" not in base:
         base += "&r=app/"
     expr = f"${{(WEB_URL || '{base}') + '#/splash'}}"
-    text = (f"# Web version of ../{name}, written by Test Pilot. WEB_URL overrides the site; keep ?e2e=1.\n"
+    keep = "?e2e=1"
+    if panel:
+        expr, keep = f"${{WEB_URL || '{panel_url(web_url)}'}}", "#e2e=1"
+    text = (f"# Web version of ../{name}, written by Test Pilot. WEB_URL overrides the site; keep {keep}.\n"
             f"url: {expr}\nname: \"{case['tc_id']}: {case['title'][:90].replace(chr(34), chr(39))} (Web)\"\n"
-            f"tags:\n" + "".join(f"  - {t}\n" for t in ["web", case['tc_id']]) +
+            f"tags:\n" + "".join(f"  - {t}\n" for t in ["web", case['tc_id'], *([case['priority']] if case.get('priority') else [])]) +
             f"env:\n  APP_ID: {expr}\n---\n- runFlow: ../{name}\n")
     return f"{slug}/web/{name}", text
 
@@ -103,7 +113,7 @@ def selected_tc_ids(settings: Settings, job_id: str, latest_ok: bool = False) ->
         chosen = set(json.loads(p.read_text()).get("tc_ids", []))
         return [c["tc_id"] for c in cases if c["tc_id"] in chosen]
     pick = [c for c in cases if c["priority"] in settings.flows_priorities] or cases
-    return [c["tc_id"] for c in pick[: settings.flows_max_cases]]
+    return [c["tc_id"] for c in (pick[: settings.flows_max_cases] if settings.flows_max_cases > 0 else pick)]
 
 
 def save_selection(settings: Settings, job_id: str, tc_ids: list[str]) -> list[str]:
@@ -164,7 +174,8 @@ def file_tools(root: Path, slug: str, maestro: str | None, case: dict | None, fe
         is_sub = "/subflows/" in rel or case is None
         issues = lint.lint_file(p, maestro=maestro, subflow=is_sub, known_ids=known_ids,
                                 **({} if is_sub else {"tc_id": case["tc_id"], "feature_key": feature_key,
-                                                      "requirement_ids": case["requirement_ids"]}))
+                                                      "requirement_ids": case["requirement_ids"],
+                                                      "case_steps": case.get("steps") or []}))
         errs = lint.errors(issues)
         return ("PASS" if not errs else f"FAIL: {len(errs)} error(s)") + "\n" + lint.format_issues(issues)
 

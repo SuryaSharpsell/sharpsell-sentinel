@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { Job, JobEvent, Step } from "../api/client";
 import { Spinner, duration } from "./ui";
+import { Step7Controls } from "./Step7Controls";
 
 function Dot({ status }: { status: Step["status"] }) {
   const base = "flex h-7 w-7 shrink-0 items-center justify-center rounded-full ring-2";
@@ -15,7 +16,7 @@ function Dot({ status }: { status: Step["status"] }) {
       );
     case "running":
       return (
-        <span className={`${base} bg-white text-indigo-600 ring-indigo-500`}>
+        <span className={`${base} bg-white text-brand-600 ring-brand-500`}>
           <Spinner className="h-4 w-4" />
         </span>
       );
@@ -41,7 +42,7 @@ export function StepTracker({
   events: JobEvent[];
   onRetry: (step: string) => void;
   retrying: boolean;
-  onReview?: (tab: "cases" | "flows") => void;
+  onReview?: (tab: "cases" | "flows" | "data") => void;
 }) {
   const progress: Record<string, { done: number; total: number; message: string }> = {};
   for (const e of events) {
@@ -90,7 +91,7 @@ export function StepTracker({
                 <p className="text-xs text-slate-500">{progress[s.key].message}</p>
                 <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-slate-100">
                   <div
-                    className="h-full rounded-full bg-indigo-500 transition-all"
+                    className="h-full rounded-full bg-brand-500 transition-all"
                     style={{ width: `${Math.min(100, (progress[s.key].done / progress[s.key].total) * 100)}%` }}
                   />
                 </div>
@@ -102,11 +103,14 @@ export function StepTracker({
             {s.status === "failed" && (
               <div className="mt-1.5 rounded-lg border border-red-200 bg-red-50 p-2">
                 <p className="text-xs text-red-800">{s.error}</p>
-                <button className="btn-secondary mt-2 px-2.5 py-1 text-xs" disabled={retrying || job.running} onClick={() => onRetry(s.key)}>
-                  Retry this step
-                </button>
+                {s.key !== "s7_verify" && (
+                  <button className="btn-secondary mt-2 px-2.5 py-1 text-xs" disabled={retrying || job.running} onClick={() => onRetry(s.key)}>
+                    Retry this step
+                  </button>
+                )}
               </div>
             )}
+            {s.key === "s7_verify" && !job.dry_run && <Step7Controls job={job} step={s} />}
             {s.status === "skipped" && s.built && !job.running && !job.dry_run && (
               <button className="btn-secondary mt-1.5 px-2.5 py-1 text-xs" disabled={retrying} onClick={() => onRetry(s.key)}>
                 Run now
@@ -117,14 +121,14 @@ export function StepTracker({
                 Review test cases →
               </button>
             )}
-            {s.status === "waiting" && s.key === "s7_verify" && onReview && (
+            {s.status === "waiting" && s.key === "s7_verify" && onReview && !(s.summary ?? "").startsWith("Paused") && (
               <button className="btn-primary mt-1.5 px-2.5 py-1 text-xs" onClick={() => onReview("flows")}>
                 Review flows →
               </button>
             )}
             {s.status === "done" && !job.running && ["s1_ingest", "s2_requirements", "s3_plan"].includes(s.key) && (
               <button
-                className="mt-1 text-xs text-slate-400 hover:text-indigo-600"
+                className="mt-1 text-xs text-slate-400 hover:text-brand-600"
                 disabled={retrying}
                 onClick={() => onRetry(s.key)}
                 title={s.key === "s3_plan" ? "Write a new AI plan, saved as a new version" : "Run this step and the ones after it again"}
