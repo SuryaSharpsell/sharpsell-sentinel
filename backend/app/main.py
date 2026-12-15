@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -11,7 +10,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api import admin_setup, fixes, generated, jobs, runs, suite, suite_review, testcases, testdata, ws
-from app.config import REPO_ROOT
+from app.config import REPO_ROOT, env
 from app.db import get_engine
 from app.engine.pipeline import recover_interrupted_jobs
 from app.events import bus
@@ -24,12 +23,12 @@ DIST = REPO_ROOT / "frontend" / "dist"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     bus.bind_loop(asyncio.get_running_loop())
-    if os.environ.get("TESTPILOT_FAKE_AI") == "1":
+    if env("FAKE_AI") == "1":
         from app.agents import claude, fake
 
         claude.set_fake_responder(fake.respond)
         claude.set_fake_agent(fake.agent)
-        logging.getLogger("testpilot").warning("TESTPILOT_FAKE_AI=1: AI replies are offline placeholders, not Claude")
+        logging.getLogger("sentinel").warning("SENTINEL_FAKE_AI=1: AI replies are offline placeholders, not Claude")
     get_engine()
     recover_interrupted_jobs()
     from app.maestro.runner import recover_interrupted_runs
@@ -38,7 +37,7 @@ async def lifespan(app: FastAPI):
     from app.maestro.admin_setup import left_changed
 
     for x in left_changed():  # the page shows a Put back button too
-        logging.getLogger("testpilot").warning("Admin settings left changed at %s. Normal: %s", x["url"], x["text"])
+        logging.getLogger("sentinel").warning("Admin settings left changed at %s. Normal: %s", x["url"], x["text"])
     from app.engine import fixer
 
     fixer.recover()
@@ -46,7 +45,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="Test Pilot", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="Sentinel", version="0.3.0", lifespan=lifespan)
 app.include_router(jobs.router)
 app.include_router(testcases.router)
 app.include_router(runs.router)

@@ -46,7 +46,7 @@ def _retire_steps(engine) -> None:
 
 def _add_missing_columns(engine) -> None:
     """create_all makes new tables but leaves old ones alone: add columns that newer versions defined, so an
-    existing data/testpilot.db keeps working. Only adds; never drops or changes a column."""
+    existing database (data/sentinel.db, or testpilot.db from before the rename) keeps working. Only adds; never drops or changes a column."""
     insp = inspect(engine)
     with engine.begin() as conn:
         for table in SQLModel.metadata.sorted_tables:

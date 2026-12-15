@@ -54,7 +54,7 @@ def _git_files(repo: Path, folder: str, globs: tuple[str, ...]) -> list[str]:
     specs = [f"{base}/{g}" if base else g for g in globs]  # git pathspec: * also matches "/", so any depth
     try:
         # Tracked files plus new ones not committed yet (but not ignored ones): a team adding an IDs file
-        # shouldn't have to commit it before Test Pilot sees its IDs.
+        # shouldn't have to commit it before Sentinel sees its IDs.
         out = subprocess.run(["git", "-C", str(repo), "ls-files", "--cached", "--others", "--exclude-standard", "--", *specs],
                              capture_output=True, text=True, timeout=60)
     except (OSError, subprocess.TimeoutExpired):
@@ -330,12 +330,12 @@ def _class_end(text: str, class_name: str) -> int:
 
 def proposed_patch(repo: Path, ids_file: IdsFile | None, missing: list[dict], new_file: str | None = None) -> str:
     """A git-style patch adding the missing IDs (each {semantics_id, screen, element, constant}) to the IDs file,
-    or creating `new_file` when the feature has none. For review; Test Pilot never applies it."""
+    or creating `new_file` when the feature has none. For review; Sentinel never applies it."""
     if not missing:
         return ""
     if ids_file:
         old = (repo / ids_file.path).read_text()
-        lines = ["", "  // ── Proposed by Test Pilot (needed by generated flows) ──"]
+        lines = ["", "  // ── Proposed by Sentinel (needed by generated flows) ──"]
         for m in missing:
             value = (f"${{{ids_file.prefix_const}}}" + m["semantics_id"][len(ids_file.prefix):]
                      if ids_file.prefix and m["semantics_id"].startswith(ids_file.prefix + "_") else m["semantics_id"])
@@ -346,7 +346,7 @@ def proposed_patch(repo: Path, ids_file: IdsFile | None, missing: list[dict], ne
         diff = difflib.unified_diff(old.splitlines(True), new.splitlines(True), f"a/{rel}", f"b/{rel}")
         return f"diff --git a/{rel} b/{rel}\n" + "".join(diff)
     rel = new_file or "lib/semantics_ids.dart"
-    body = ["/// Stable [Semantics.identifier] values for UI automation (Maestro). Proposed by Test Pilot.",
+    body = ["/// Stable [Semantics.identifier] values for UI automation (Maestro). Proposed by Sentinel.",
             "abstract final class FeatureSemanticsIds {"]
     for m in missing:
         body += [f"  /// {m['screen']}: {m['element']}".rstrip(": "), f"  static const String {m['constant']} = '{m['semantics_id']}';"]

@@ -1,4 +1,4 @@
-# Email + OTP login. LOGIN_EMAIL and LOGIN_OTP come from Test Pilot (ADMIN_LOGIN_EMAIL / ADMIN_LOGIN_OTP in its .env).
+# Email + OTP login. LOGIN_EMAIL and LOGIN_OTP come from Sentinel (ADMIN_LOGIN_EMAIL / ADMIN_LOGIN_OTP in its .env).
 # Never write an account here.
 appId: ${APP_ID}
 ---

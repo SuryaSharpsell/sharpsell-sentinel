@@ -70,7 +70,7 @@ def get_testcases(job_id: str, version: str | None = None):
 
 
 def _admin_checks(job_id: str, cases: list[dict]) -> None:
-    """Step 4: each case's Admin: lines that Test Pilot can't set up (unknown action or value), shown on the case."""
+    """Step 4: each case's Admin: lines that Sentinel can't set up (unknown action or value), shown on the case."""
     from app.config import get_settings
     from app.maestro import admin_setup
 

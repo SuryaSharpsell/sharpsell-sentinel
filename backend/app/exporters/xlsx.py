@@ -84,7 +84,7 @@ def to_xlsx(
 
     ch = wb.create_sheet("Changes")
     if changes is None:
-        ch.append([f"Exported {version_label} on its own. Export from Compare in Test Pilot to list changes here."])
+        ch.append([f"Exported {version_label} on its own. Export from Compare in Sentinel to list changes here."])
     else:
         rows: list[list[str]] = []
         groups: list[str] = []

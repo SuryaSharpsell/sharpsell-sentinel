@@ -11,6 +11,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 STARTER_SUITE = Path(__file__).resolve().parent / "maestro" / "starter_admin"
 
 
+def env(name: str) -> str | None:
+    """SENTINEL_<name>, else the older TESTPILOT_<name> (Sentinel was called Test Pilot)."""
+    return os.environ.get(f"SENTINEL_{name}") or os.environ.get(f"TESTPILOT_{name}") or None
+
+
 @dataclass
 class AppTarget:
     key: str
@@ -96,7 +101,9 @@ class Settings:
 
     @property
     def db_path(self) -> Path:
-        return self.data_dir / "testpilot.db"
+        """sentinel.db; a data folder from before the rename keeps its testpilot.db."""
+        old = self.data_dir / "testpilot.db"
+        return old if old.exists() else self.data_dir / "sentinel.db"
 
     def job_dir(self, job_id: str) -> Path:
         d = self.data_dir / "jobs" / job_id
@@ -127,13 +134,13 @@ def _resolve(p: str, base: Path) -> Path:
 
 @lru_cache
 def get_settings() -> Settings:
-    explicit = os.environ.get("TESTPILOT_CONFIG")
+    explicit = env("CONFIG")
     candidates = [Path(explicit)] if explicit else [REPO_ROOT / "config.toml", REPO_ROOT / "config.example.toml"]
     cfg_path = next((p for p in candidates if p.exists()), None)
     raw = tomllib.loads(cfg_path.read_text()) if cfg_path else {}
     base = cfg_path.parent if cfg_path else REPO_ROOT
 
-    data_dir = _resolve(os.environ.get("TESTPILOT_DATA_DIR") or raw.get("data_dir", "data"), base)
+    data_dir = _resolve(env("DATA_DIR") or raw.get("data_dir", "data"), base)
     data_dir.mkdir(parents=True, exist_ok=True)
 
     apps = {

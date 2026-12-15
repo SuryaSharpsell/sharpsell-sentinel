@@ -67,8 +67,8 @@ def test_live_screen_tools(tmp_path):
     out = ls.try_steps({"steps": "- tapOn:\n    id: home_tab\n"})
     assert "id=home_tab" in out and ls.calls == 3
     tool, args = ls.mcp.calls[1]
-    assert tool == "run" and args["files"][0].endswith(".testpilot_probe.yaml")
-    assert not (tmp_path / "share" / ".testpilot_probe.yaml").exists()  # the probe file never stays in the suite
+    assert tool == "run" and args["files"][0].endswith(".sentinel_probe.yaml")
+    assert not (tmp_path / "share" / ".sentinel_probe.yaml").exists()  # the probe file never stays in the suite
 
 
 def test_live_screen_waits_for_runs(tmp_path):

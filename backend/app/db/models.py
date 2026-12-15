@@ -142,7 +142,7 @@ class TestCase(SQLModel, table=True):
     notes: str = ""  # manual: evidence to capture, device; uploaded: extra columns
     source_tc_id: str | None = None  # the uploaded case this one comes from (diff v0 vs AI)
     feature_group: str = ""  # the feature it belongs to ("Share flow"): its folder in the shared Maestro suite
-    origin: str = ""  # uploaded | suggested (Test Pilot found it missing) | "" (written from the PRD)
+    origin: str = ""  # uploaded | suggested (Sentinel found it missing) | "" (written from the PRD)
 
 
 class LlmCall(SQLModel, table=True):
@@ -175,7 +175,7 @@ class Run(SQLModel, table=True):
     install_build: bool = True  # install the job's build first if the device doesn't have it
     headless: bool = False  # web only
     source: str = "manual"  # manual (run panel) | s8_run | s7_verify (pipeline)
-    suite_dir: str | None = None  # run from this suite folder instead of the app repo's (Test Pilot's draft flows)
+    suite_dir: str | None = None  # run from this suite folder instead of the app repo's (Sentinel's draft flows)
     passed: int = 0
     failed: int = 0
     exit_code: int | None = None
@@ -240,7 +240,7 @@ class IdContract(SQLModel, table=True):
 
 
 class Flow(SQLModel, table=True):
-    """Steps 6-7: one Maestro flow Test Pilot wrote for one test case, and how verifying it went."""
+    """Steps 6-7: one Maestro flow Sentinel wrote for one test case, and how verifying it went."""
 
     id: int | None = Field(default=None, primary_key=True)
     job_id: str = Field(index=True, foreign_key="job.id")

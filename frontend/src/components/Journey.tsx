@@ -4,7 +4,7 @@ import { Spinner } from "./ui";
 
 /** A job as six stages a person can follow, instead of eight pipeline steps and six tabs:
  *  Understand → Test cases → Flows → Test data → Run & fix → Report.
- *  Each stage says who has the ball: Test Pilot (working), you (needs you), or nobody (done / not yet). */
+ *  Each stage says who has the ball: Sentinel (working), you (needs you), or nobody (done / not yet). */
 export type StageKey = "understand" | "cases" | "flows" | "data" | "run" | "report";
 export type StageState = "done" | "working" | "you" | "blocked" | "todo";
 
@@ -52,11 +52,11 @@ export function stagesOf(job: Job, td?: TestData): Stage[] {
   if (flowApproval) run = "todo";
 
   return [
-    { key: "understand", n: 1, label: "Understand", what: "Test Pilot reads the PRD, Figma and your test cases",
+    { key: "understand", n: 1, label: "Understand", what: "Sentinel reads the PRD, Figma and your test cases",
       state: merge([s1, s2]), note: gaps ? `${gaps} open question${gaps === 1 ? "" : "s"}` : `${job.counts?.requirements ?? 0} requirements` },
     { key: "cases", n: 2, label: "Test cases", what: "Check the plan and approve it",
       state: merge([s3, s4]), note: job.plan ? `${job.plan.cases} cases${job.plan.approved ? " · approved" : ""}` : "not written yet" },
-    { key: "flows", n: 3, label: "Flows", what: "Test Pilot writes a Maestro flow per case; you approve them",
+    { key: "flows", n: 3, label: "Flows", what: "Sentinel writes a Maestro flow per case; you approve them",
       state: flows, note: flowApproval ? "waiting for approval" : (s6?.summary ?? "").split("·")[0].trim() || "not written yet" },
     { key: "data", n: 4, label: "Test data", what: "Give each case the phone numbers, names and links it types",
       state: data, note: !flowsWritten ? "after flows" : !td ? "…" : noData.length ? `${noData.length} case${noData.length === 1 ? "" : "s"} need values` : "all set" },
@@ -74,7 +74,7 @@ const DOT: Record<StageState, string> = {
   blocked: "bg-red-600 text-white",
   todo: "bg-slate-100 text-slate-400",
 };
-const STATE_WORD: Record<StageState, string> = { done: "Done", working: "Test Pilot is working", you: "Your turn", blocked: "Needs a fix", todo: "Not yet" };
+const STATE_WORD: Record<StageState, string> = { done: "Done", working: "Sentinel is working", you: "Your turn", blocked: "Needs a fix", todo: "Not yet" };
 
 function StageDot({ s }: { s: Stage }) {
   return (

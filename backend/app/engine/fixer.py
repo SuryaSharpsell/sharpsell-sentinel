@@ -25,7 +25,7 @@ from app.db.models import Flow, FixItem, Job, now
 from app.engine.context import Cancelled, StepContext, StepError
 from app.events import bus
 
-log = logging.getLogger("testpilot.fixer")
+log = logging.getLogger("sentinel.fixer")
 OPEN = ("queued", "running")
 STEP = "fix"  # the events' step: shown in the job's activity
 

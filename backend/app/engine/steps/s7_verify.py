@@ -525,7 +525,7 @@ async def run(ctx: StepContext) -> StepResult:
         return StepResult("done", f"All {len(kept)} flows had passed; nothing left to run")
     if missing := ctx.settings.missing_login():
         raise StepError(f"{' and '.join(missing)} not set, so no flow can log in. Add the test account to .env next to the "
-                        "README, restart Test Pilot, then Retry.")
+                        "README, restart Sentinel, then Retry.")
     devs = await targets(ctx)
     if not devs:
         raise StepError("No device to run on. Open Flows and runs, Boot a simulator or emulator (or add a web URL), then Retry.")

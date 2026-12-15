@@ -1,4 +1,4 @@
-"""The shared Test Pilot suite: every flow that passed step 7, from every job, grouped by feature.
+"""The shared Sentinel suite: every flow that passed step 7, from every job, grouped by feature.
 
 data/suite/ is a copy of the app repo's Maestro suite (config.yaml, subflows/, ...) plus one folder per feature
 group (share-flow/, conversation-screen/) with that group's flows, its own subflows (start.yaml) and web wrappers.
@@ -48,7 +48,7 @@ def suite_job() -> Job:
         job = s.get(Job, SUITE_JOB)
         if job is None:
             app = next(iter(st.apps), "both") if len(st.apps) == 1 else "both"
-            job = Job(id=SUITE_JOB, name="Test Pilot suite", feature_key="SUITE", app=app, environment="uat",
+            job = Job(id=SUITE_JOB, name="Sentinel suite", feature_key="SUITE", app=app, environment="uat",
                       status="done", source="suite")
             s.add(job)
             s.commit()
@@ -127,7 +127,7 @@ def rebuild(settings: Settings | None = None) -> dict:
             f"maestro test --config {g['slug']}/_suite.yaml {g['slug']}"))
     ordered = sorted(groups.values(), key=lambda g: g["name"].lower())
     (dst / "testpilot_suite.yaml").write_text(_suite_yaml(
-        "every Test Pilot feature group", [f"{g['slug']}/tc_*.yaml" for g in ordered],
+        "every Sentinel feature group", [f"{g['slug']}/tc_*.yaml" for g in ordered],
         [x["name"] for g in ordered for x in g["flows"]], "maestro test --config testpilot_suite.yaml ."))
     index = {"built_at": datetime.now(timezone.utc).isoformat(), "groups": ordered}
     index_path(st).write_text(json.dumps(index, indent=2))
@@ -137,7 +137,7 @@ def rebuild(settings: Settings | None = None) -> dict:
 def _suite_yaml(what: str, globs: list[str], names: list[str], cli: str) -> str:
     body = {"flows": globs, "excludeTags": SEND_TAGS,
             "executionOrder": {"continueOnFailure": True, "flowsOrder": names}}
-    return (f"# Test Pilot suite for {what}, written by Test Pilot (don't edit: it is rebuilt).\n"
+    return (f"# Sentinel suite for {what}, written by Sentinel (don't edit: it is rebuilt).\n"
             f"# Runs in this order without restarting the app between cases. Flows that send a real message are left out.\n"
             f"# Run it: {cli}\n" + yaml.safe_dump(body, sort_keys=False, allow_unicode=True))
 

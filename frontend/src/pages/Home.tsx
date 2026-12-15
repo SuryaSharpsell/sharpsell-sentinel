@@ -24,7 +24,7 @@ export function SetupChecks() {
           <li key={m}>{m}</li>
         ))}
       </ul>
-      <p className="mt-1 text-xs text-amber-800">Keys go in .env (or are exported in the terminal) before `./testpilot ui`; restart after changing them.</p>
+      <p className="mt-1 text-xs text-amber-800">Keys go in .env (or are exported in the terminal) before `./sentinel ui`; restart after changing them.</p>
     </div>
   );
 }
@@ -46,7 +46,7 @@ export default function Home() {
           </h1>
           <p className="mt-3 text-base text-slate-600">
             Each job takes one feature through six stages: understand it, plan the test cases, write the Maestro flows, add test data,
-            run and fix on your devices, then report. Test Pilot does the work; it stops only when it needs you.
+            run and fix on your devices, then report. Sentinel does the work; it stops only when it needs you.
           </p>
         </div>
       </section>

@@ -1,25 +1,4 @@
 #!/usr/bin/env bash
-# Test Pilot launcher. Usage: ./testpilot ui
-# First run installs Python deps (uv) and builds the frontend (npm) if needed.
-set -euo pipefail
-ROOT="$(cd "$(dirname "$0")" && pwd)"
-
-# Local secrets (gitignored): KEY=value lines in .env. Variables already set in the shell win.
-if [ -f "$ROOT/.env" ]; then
-  while IFS='=' read -r key value; do
-    case "$key" in ''|\#*) continue ;; esac
-    [ -z "${!key:-}" ] && export "$key=$value"
-  done < "$ROOT/.env"
-fi
-
-if ! command -v uv >/dev/null; then
-  echo "uv is not installed. Install it: curl -LsSf https://astral.sh/uv/install.sh | sh" >&2
-  exit 1
-fi
-
-if [ "${1:-}" = "ui" ] && [ ! -f "$ROOT/frontend/dist/index.html" ]; then
-  echo "Building the frontend (first run)..."
-  (cd "$ROOT/frontend" && npm install --no-audit --no-fund && npm run build)
-fi
-
-exec uv run --project "$ROOT/backend" --python 3.12 testpilot "$@"
+# Test Pilot is now Sentinel. This wrapper stays for one release: use ./sentinel instead.
+echo "Test Pilot is now called Sentinel: use ./sentinel $*" >&2
+exec "$(cd "$(dirname "$0")" && pwd)/sentinel" "$@"

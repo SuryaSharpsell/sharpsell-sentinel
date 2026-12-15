@@ -80,7 +80,7 @@ export default function JobReport({ job }: { job: Job }) {
 
       {report.flows.length > 0 && (
         <div className="card overflow-hidden">
-          <h3 className="border-b border-slate-100 px-4 py-2.5 text-sm font-semibold">Flows written by Test Pilot</h3>
+          <h3 className="border-b border-slate-100 px-4 py-2.5 text-sm font-semibold">Flows written by Sentinel</h3>
           <table className="w-full text-left text-sm">
             <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
               <tr>

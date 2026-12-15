@@ -1,4 +1,4 @@
-"""`testpilot ui` starts the server on 127.0.0.1 and opens the browser."""
+"""`sentinel ui` starts the server on 127.0.0.1 and opens the browser."""
 from __future__ import annotations
 
 import argparse
@@ -8,9 +8,9 @@ import webbrowser
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(prog="testpilot")
+    parser = argparse.ArgumentParser(prog="sentinel")
     sub = parser.add_subparsers(dest="cmd", required=True)
-    ui = sub.add_parser("ui", help="Start the Test Pilot web app")
+    ui = sub.add_parser("ui", help="Start the Sentinel web app")
     ui.add_argument("--port", type=int, default=None)
     ui.add_argument("--no-open", action="store_true", help="Don't open the browser")
     ui.add_argument("--reload", action="store_true", help="Auto-reload on code changes (development)")
@@ -25,7 +25,7 @@ def main() -> None:
         url = f"http://127.0.0.1:{port}"
         if not args.no_open:
             threading.Thread(target=lambda: (time.sleep(1.5), webbrowser.open(url)), daemon=True).start()
-        print(f"Test Pilot running at {url}  (Ctrl+C to stop)")
+        print(f"Sentinel running at {url}  (Ctrl+C to stop)")
         # Open WebSockets (the job pages) shouldn't keep Ctrl+C waiting
         uvicorn.run("app.main:app", host="127.0.0.1", port=port, reload=args.reload, log_level="info",
                     timeout_graceful_shutdown=2)

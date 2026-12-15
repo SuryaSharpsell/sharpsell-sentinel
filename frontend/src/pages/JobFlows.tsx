@@ -27,7 +27,7 @@ export default function JobFlows({ jobId, events, jobRunning, onOpenFlow }: { jo
   if (error) return <ErrorNote error={error} />;
   if (!flowData) return <div className="flex justify-center py-16 text-slate-400"><Spinner className="h-6 w-6" /></div>;
   if (!flowData.exists)
-    return <Empty title="Maestro suite not found">Test Pilot looks for flows in {flowData.suite}. Fix app_repo_path in config.toml and restart.</Empty>;
+    return <Empty title="Maestro suite not found">Sentinel looks for flows in {flowData.suite}. Fix app_repo_path in config.toml and restart.</Empty>;
 
   const live = runs.find((r) => r.status === "running") ?? runs.find((r) => r.status === "queued") ?? (shown ? runs.find((r) => r.id === shown) : runs[0]);
 
@@ -136,7 +136,7 @@ export function LiveRun({ jobId, run, events, jobFlows, jobRunning, onOpenFlow }
   const [screenOn, setScreenOn] = useState(true);
   const [yamlOf, setYamlOf] = useState<{ file: string; label: string } | null>(null);
   const qc = useQueryClient();
-  // Re-run one case of this run on the same device: a new run of just that flow (Test Pilot's job flows only)
+  // Re-run one case of this run on the same device: a new run of just that flow (Sentinel's job flows only)
   const canRerun = jobId !== "suite" && !!run.suite_dir;
   const rerun = useMutation({
     mutationFn: (file: string) => api.startRun(jobId, {
@@ -268,7 +268,7 @@ export function LiveRun({ jobId, run, events, jobFlows, jobRunning, onOpenFlow }
 type CaseStatus = "pending" | "running" | "passed" | "failed";
 type CaseRow = {
   id: string; title: string; status: CaseStatus; note: string; reason: string; seconds?: number; rank: string; file?: string;
-  error?: string; at?: string; cause?: string; // a failure: Maestro's message, the command it failed at, Test Pilot's label
+  error?: string; at?: string; cause?: string; // a failure: Maestro's message, the command it failed at, Sentinel's label
 };
 
 const CAUSE_LABEL: Record<string, string> = {
@@ -580,7 +580,7 @@ function RunResults({ runId }: { runId: number }) {
   const { data: run } = useQuery({ queryKey: ["run", runId], queryFn: () => api.run(runId) });
   const { data: fixItems = [] } = useFixes();
   if (!run) return <Spinner />;
-  // Test Pilot's own flows (a job's draft suite, or the shared suite) can be fixed; the app repo's own suite can't
+  // Sentinel's own flows (a job's draft suite, or the shared suite) can be fixed; the app repo's own suite can't
   const fixable = (run.job_id === "suite" || !!run.suite_dir) && run.status !== "running" && run.status !== "queued";
   if (run.error) return <pre className="whitespace-pre-wrap text-xs text-red-700">{run.error}</pre>;
   if (!run.results?.length) return <p className="text-sm text-slate-500">No flow results yet.</p>;

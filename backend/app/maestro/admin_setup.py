@@ -10,14 +10,14 @@ says what it does and which values it takes (read_actions). Step 6 copies the li
 
 For a run of an app job with an admin web app URL (runner.RunManager):
 1. Runs of the same admin URL wait for each other: its settings belong to the whole company.
-2. plan() compares what the flows need with what Test Pilot has set so far, and apply() runs the actions that are
+2. plan() compares what the flows need with what Sentinel has set so far, and apply() runs the actions that are
    missing in one headless browser session. A setting this run doesn't need goes back to its normal value.
 3. The app is closed, then the flows run. When nobody else is using the URL, what was changed is put back.
 
-Test Pilot never guesses what "back" means: a person saves the normal values once per admin URL, and a setting
+Sentinel never guesses what "back" means: a person saves the normal values once per admin URL, and a setting
 without one is not changed. Kept in data/admin_settings/<url>.json:
     {"url": "...", "normal": {"set source | SOURCE=lms": {"ENABLED": "on", "MODE": "open"}},
-     "set": {"set source | SOURCE=lms": {"MODE": "locked"}}}     # set by Test Pilot since the last put back
+     "set": {"set source | SOURCE=lms": {"MODE": "locked"}}}     # set by Sentinel since the last put back
 A value is written to "set" as null before it is changed, so a stop in the middle still gets it put back.
 """
 from __future__ import annotations
@@ -69,7 +69,7 @@ class Action:
 
 
 def suite(settings: Settings | None = None) -> Path:
-    """The admin suite the actions run from: the admin repo's own once it has actions, else Test Pilot's starter."""
+    """The admin suite the actions run from: the admin repo's own once it has actions, else Sentinel's starter."""
     st = settings or get_settings()
     own = st.for_app(ADMIN_APP).maestro_dir if st.is_web_app(ADMIN_APP) else None
     return own if own and (own / "actions").is_dir() else STARTER_SUITE
@@ -305,8 +305,8 @@ def changed(data: dict) -> Needs:
 
 
 def plan(url: str, needs: Needs) -> Needs:
-    """What to apply so the panel has what `needs` asks and everything else Test Pilot changed is normal again. A
-    needed value counts as set only when Test Pilot set it: the panel may not be on its normal values. Switching
+    """What to apply so the panel has what `needs` asks and everything else Sentinel changed is normal again. A
+    needed value counts as set only when Sentinel set it: the panel may not be on its normal values. Switching
     something off comes last (the panel wants at least one source on)."""
     data = load(url)
     out: Needs = {}
@@ -338,12 +338,12 @@ def blocker(url: str | None, needs: Needs, problems: list[str], settings: Settin
     if missing := missing_normal(url, needs, st):
         return f"Set the normal value of {'; '.join(missing)} on the Flows tab (Admin settings), so it can be put back."
     if st.is_web_app(ADMIN_APP) and (login := st.for_app(ADMIN_APP).missing_login()):
-        return f"{' and '.join(login)} not set, so the admin panel can't be opened. Add the admin test account to .env and restart Test Pilot."
+        return f"{' and '.join(login)} not set, so the admin panel can't be opened. Add the admin test account to .env and restart Sentinel."
     return None
 
 
 def left_changed(settings: Settings | None = None) -> list[dict]:
-    """Admin URLs whose settings Test Pilot changed and has not put back."""
+    """Admin URLs whose settings Sentinel changed and has not put back."""
     st = settings or get_settings()
     out = []
     for p in sorted((st.data_dir / "admin_settings").glob("*.json")):
@@ -391,7 +391,7 @@ def build_suite(dst: Path, changes: Needs, url: str, title: str, settings: Setti
             shutil.copy2(item, dst / item.name)
     q = json.dumps  # JSON strings are YAML strings: "on" stays text
     start = panel_url(norm_url(url))  # no trailing slash: the subflows add /<page> to it
-    body = [f"# {title}. Written by Test Pilot for this run.", f"url: {q(start)}", f"name: {q(title)}",
+    body = [f"# {title}. Written by Sentinel for this run.", f"url: {q(start)}", f"name: {q(title)}",
             "env:", f"  APP_ID: {q(start)}", "---", "- runFlow: subflows/open_admin.yaml"]
     for setting, vals in changes.items():
         name, *keys = [p.strip() for p in setting.split("|")]
@@ -424,7 +424,7 @@ def prompt_note(settings: Settings | None = None) -> str:
         return ""
     lines = [f"- {a.example()}\n  {a.does}" + (f" {a.key_help[0].upper()}{a.key_help[1:]}." if a.key_help else "")
              + (f" Never {' '.join(f'{k}={v}' for k, v in a.never[0].items())}." if a.never else "") for a in actions.values()]
-    return ("Admin settings. Test Pilot can change these settings in the admin panel BEFORE the app starts, and puts them back "
+    return ("Admin settings. Sentinel can change these settings in the admin panel BEFORE the app starts, and puts them back "
             "after the test:\n" + "\n".join(lines) +
             "\nWhen a case depends on one of them (a source is locked, a consent level, masked numbers), write one line per "
             "setting in `preconditions`, each on its own line in exactly this form, next to the other preconditions:\n"

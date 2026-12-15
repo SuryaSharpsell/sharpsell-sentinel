@@ -1,5 +1,5 @@
 """Steps 5-7 on the Flows tab: the element-ID contract and its patch, which cases get flows, and the flows
-Test Pilot wrote (state per platform, YAML, last error, lint, runs)."""
+Sentinel wrote (state per platform, YAML, last error, lint, runs)."""
 from __future__ import annotations
 
 import json

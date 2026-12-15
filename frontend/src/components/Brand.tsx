@@ -19,7 +19,7 @@ export function Wordmark() {
   return (
     <span className="flex items-baseline gap-1.5 leading-none">
       <span className="text-[22px] font-extrabold tracking-tight text-brand-600">sharpsell</span>
-      <span className="rounded-full bg-plum-900 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider text-sun-400">Test Pilot</span>
+      <span className="rounded-full bg-plum-900 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wider text-sun-400">Sentinel</span>
     </span>
   );
 }

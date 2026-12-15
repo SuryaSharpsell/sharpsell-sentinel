@@ -44,7 +44,7 @@ export function AdminSettings({ jobId }: { jobId: string }) {
       </div>
       {data.changed && !data.busy && (
         <p className="mt-2">
-          Still changed from an earlier run (the put back failed, or Test Pilot was stopped). Normal is <b>{data.changed}</b>.
+          Still changed from an earlier run (the put back failed, or Sentinel was stopped). Normal is <b>{data.changed}</b>.
           Use <b>Put back</b> on the home page, or set it in the admin panel by hand.
         </p>
       )}
@@ -111,7 +111,7 @@ export function AdminSettings({ jobId }: { jobId: string }) {
   );
 }
 
-/** Home page: admin panels whose settings Test Pilot changed and could not put back. */
+/** Home page: admin panels whose settings Sentinel changed and could not put back. */
 export function AdminLeftChanged() {
   const qc = useQueryClient();
   const { data = [] } = useQuery({ queryKey: ["admin-changed"], queryFn: api.adminChanged, refetchInterval: 30000 });

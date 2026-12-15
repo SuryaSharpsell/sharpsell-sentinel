@@ -98,7 +98,7 @@ def _plan_cases(job_id: str) -> dict[str, tuple[str, str]]:
 
 
 def job_flows(job_id: str, plan: dict[str, tuple[str, str]], last: dict[str, dict]) -> list[dict]:
-    """The flows Test Pilot wrote for this job (steps 6-7), in its draft suite, with their case's priority."""
+    """The flows Sentinel wrote for this job (steps 6-7), in its draft suite, with their case's priority."""
     root = suite_root(get_settings(), job_id)
     with session() as s:
         rows = s.exec(select(Flow).where(Flow.job_id == job_id).order_by(Flow.id)).all()
@@ -139,7 +139,7 @@ async def start_run(job_id: str, body: dict):
         if body.get("source") != "job":
             raise HTTPException(400, f"{st.apps[job.app].label}: run the flows this job wrote")
         if missing := st.missing_login():
-            raise HTTPException(400, f"{' and '.join(missing)} not set, so no flow can log in. Add the test account to .env and restart Test Pilot.")
+            raise HTTPException(400, f"{' and '.join(missing)} not set, so no flow can log in. Add the test account to .env and restart Sentinel.")
     if not maestro_bin():
         raise HTTPException(400, "Maestro CLI not found. Install it: curl -Ls https://get.maestro.mobile.dev | bash")
     if not st.is_web_app(job.app) and not st.maestro_dir.is_dir():
@@ -155,7 +155,7 @@ async def start_run(job_id: str, body: dict):
     if any(".." in f or f.startswith("/") for f in flows):
         raise HTTPException(400, "Flow paths must be inside the suite")
     suite_dir = None
-    if body.get("source") == "job":  # the flows Test Pilot wrote, from the job's draft suite
+    if body.get("source") == "job":  # the flows Sentinel wrote, from the job's draft suite
         root = suite_root(get_settings(), job_id)
         if not flows:
             raise HTTPException(400, "Pick at least one of this job's flows")

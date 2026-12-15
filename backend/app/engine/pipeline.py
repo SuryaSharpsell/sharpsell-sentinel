@@ -16,7 +16,7 @@ from app.engine.steps import BY_KEY, STEP_KEYS, STEPS, runner_for
 from app.events import bus
 from app.keepawake import held
 
-log = logging.getLogger("testpilot.pipeline")
+log = logging.getLogger("sentinel.pipeline")
 
 
 def create_steps(job_id: str) -> None:
@@ -186,5 +186,5 @@ def recover_interrupted_jobs() -> None:
         ids = [(j.id, j.current_step) for j in jobs]
     for job_id, step in ids:
         if step:
-            _set_step(job_id, step, "failed", error="Test Pilot was stopped during this step. Click Retry.")
+            _set_step(job_id, step, "failed", error="Sentinel was stopped during this step. Click Retry.")
         _set_job(job_id, "failed", msg="Interrupted by a server restart")

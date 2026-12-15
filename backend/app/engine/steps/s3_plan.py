@@ -244,7 +244,7 @@ def _run(ctx: StepContext) -> StepResult:
 
 CASES_BATCH = 10  # uploaded cases per s3_cases call
 RETRY_BATCH = 3  # cases per call when asking again for the ones a reply left out
-UNSORTED = ("Test Pilot couldn't sort this case: the AI left it out of its replies twice. "
+UNSORTED = ("Sentinel couldn't sort this case: the AI left it out of its replies twice. "
             "Set its type (and platforms) here before approving the plan.")
 
 
@@ -335,7 +335,7 @@ def _from_cases(ctx: StepContext) -> StepResult:
         new_id = versions.next_tc_id(job.feature_key, used_ids + list(by_id))
         used_ids.append(new_id)
         f = fields_of(c.model_dump(exclude={"from_uploaded"}), "suggested")
-        f["notes"] = ("Suggested by Test Pilot. " + f.get("notes", "")).strip()
+        f["notes"] = ("Suggested by Sentinel. " + f.get("notes", "")).strip()
         rows.append((new_id, f, None))
         n_sug += 1
 

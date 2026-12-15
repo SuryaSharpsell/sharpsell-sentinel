@@ -131,7 +131,7 @@ export default function JobPage() {
         {stage === "cases" && <JobTestCases job={job} onOpenFlow={openFlow} />}
         {stage === "flows" && <FlowReview jobId={id} jobRunning={job.running} initialPath={flowPath} />}
         {stage === "data" && (flowsWritten ? <JobTestData jobId={id} jobRunning={job.running} /> : (
-          <Empty title="Test data comes after the flows">Once Test Pilot has written the flows, this page asks for the phone numbers, names and links each test case types.</Empty>
+          <Empty title="Test data comes after the flows">Once Sentinel has written the flows, this page asks for the phone numbers, names and links each test case types.</Empty>
         ))}
         {stage === "run" && <JobFlows jobId={id} events={events} jobRunning={job.running} onOpenFlow={openFlow} />}
         {stage === "report" && <JobReport job={job} />}
@@ -185,7 +185,7 @@ function Next({ job, td, events, go, stage, retry, retrying, watch }: {
     for (const e of events) if (e.type === "step.progress" && e.step === job.current_step && e.data) progress = e.message;
     const runStep = job.current_step === "s7_verify";
     return (
-      <NextBanner tone="working" eyebrow="Test Pilot is working" title={job.current_step_label ?? "Working"} body={progress || "You can keep reviewing while this runs."}>
+      <NextBanner tone="working" eyebrow="Sentinel is working" title={job.current_step_label ?? "Working"} body={progress || "You can keep reviewing while this runs."}>
         {runStep ? <div className="[&_.btn-secondary]:border-white/30 [&_.btn-secondary]:bg-transparent [&_.btn-secondary]:text-white"><Step7Controls job={job} /></div>
           : <button className={bannerBtn2} title="Show the stage being worked on and the live activity log"
             onClick={() => watch(STAGE_OF_STEP[job.current_step ?? ""] ?? stage)}>Watch live</button>}
@@ -202,13 +202,13 @@ function Next({ job, td, events, go, stage, retry, retrying, watch }: {
   if (s4?.status === "waiting")
     return (
       <NextBanner tone="you" eyebrow="Your turn" title={`Review the test plan${job.plan ? ` (${job.plan.cases} cases)` : ""} and approve it`}
-        body="Edit, add or drop cases, then Approve. Test Pilot writes a Maestro flow for each automated case after that.">
+        body="Edit, add or drop cases, then Approve. Sentinel writes a Maestro flow for each automated case after that.">
         <button className={bannerBtn} onClick={() => go("cases")}>Review test cases →</button>
       </NextBanner>
     );
   if (s7?.status === "waiting" && !paused)
     return (
-      <NextBanner tone="you" eyebrow="Your turn" title="Check the flows Test Pilot wrote and approve them"
+      <NextBanner tone="you" eyebrow="Your turn" title="Check the flows Sentinel wrote and approve them"
         body="Each case's steps sit next to the Maestro steps that carry them out. Approved flows run straight away.">
         <button className={bannerBtn} onClick={() => go("flows")}>Review flows →</button>
       </NextBanner>
@@ -278,7 +278,7 @@ function Inputs({ job }: { job: Job }) {
       </ul>
       {job.steps?.find((s) => s.key === "s1_ingest")?.status === "done" && (
         <a href={`/api/jobs/${job.id}/prd.md`} target="_blank" rel="noreferrer" className="mt-3 inline-block text-xs text-brand-600 hover:underline">
-          View PRD as read by Test Pilot →
+          View PRD as read by Sentinel →
         </a>
       )}
     </div>

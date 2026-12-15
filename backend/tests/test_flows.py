@@ -109,7 +109,7 @@ def test_lint_follows_subflows_it_wrote(tmp_path):
     errs = lint.errors(lint.lint_file(flow, **kw))
     assert len(errs) == 1 and "Subflow subflows/b.yaml runs ../subflows/open_share_sheet.yaml, which does not exist" in errs[0].message
 
-    # the suite's own subflows are followed but not held to Test Pilot's rules
+    # the suite's own subflows are followed but not held to Sentinel's rules
     (own / "b.yaml").write_text("appId: ${APP_ID}\n---\n- runFlow: ../../subflows/open_share_sheet.yaml\n")
     (tmp_path / "subflows" / "open_share_sheet.yaml").write_text("appId: ${APP_ID}\n---\n- tapOn: Share\n")
     assert lint.errors(lint.lint_file(flow, **kw)) == []
@@ -209,7 +209,7 @@ def test_steps_5_to_9_write_verify_fix_and_commit_flows(client, sample_pdf, monk
     assert f"flow: Maestro/{plain['path']}" in catalog
     assert git("branch", "--show-current") == "main" and not (repo / "Maestro" / "share-flow-v2").exists()
     summary = (get_settings().job_dir(job_id) / "artifacts" / "summary.md").read_text()
-    assert "Flows written by Test Pilot" in summary and "proposed_ids.patch" in summary
+    assert "Flows written by Sentinel" in summary and "proposed_ids.patch" in summary
 
     # The Run panel: this job's flows with their priority, run from the draft suite; the home page counts results
     from tests.test_runs import wait_run
@@ -362,6 +362,7 @@ def test_code_path_setting_and_selection_validation(client, sample_pdf):
 
 
 def test_old_database_gets_new_columns(tmp_path, monkeypatch):
+    """A data folder from before the rename to Sentinel: TESTPILOT_DATA_DIR and its testpilot.db still work."""
     from app import config, db
 
     data = tmp_path / "olddata"
@@ -371,15 +372,36 @@ def test_old_database_gets_new_columns(tmp_path, monkeypatch):
     con.execute("INSERT INTO run (id, job_id, platform) VALUES (1, 'j_1', 'ios')")
     con.commit()
     con.close()
+    monkeypatch.delenv("SENTINEL_DATA_DIR", raising=False)
     monkeypatch.setenv("TESTPILOT_DATA_DIR", str(data))
     config.get_settings.cache_clear()
+    assert config.get_settings().db_path == data / "testpilot.db"
     db.reset_engine()
     db.get_engine()
     cols = [r[1] for r in sqlite3.connect(data / "testpilot.db").execute("PRAGMA table_info(run)")]
     assert "suite_dir" in cols and "headless" in cols
     row = sqlite3.connect(data / "testpilot.db").execute("SELECT platform, headless, suite_dir FROM run").fetchone()
     assert row == ("ios", 0, None)
+    assert not (data / "sentinel.db").exists()
     db.reset_engine()
+
+
+def test_new_names_win_over_the_old_ones(tmp_path, monkeypatch):
+    """SENTINEL_* is read first, then TESTPILOT_*; a new data folder gets sentinel.db."""
+    from app import config
+
+    monkeypatch.setenv("TESTPILOT_MAESTRO", "/old/maestro")
+    monkeypatch.delenv("SENTINEL_MAESTRO", raising=False)
+    assert config.env("MAESTRO") == "/old/maestro"
+    monkeypatch.setenv("SENTINEL_MAESTRO", "/new/maestro")
+    assert config.env("MAESTRO") == "/new/maestro"
+    monkeypatch.delenv("SENTINEL_MAESTRO")
+    monkeypatch.delenv("TESTPILOT_MAESTRO")
+    assert config.env("MAESTRO") is None
+    monkeypatch.setenv("SENTINEL_DATA_DIR", str(tmp_path / "fresh"))
+    config.get_settings.cache_clear()
+    assert config.get_settings().db_path == tmp_path / "fresh" / "sentinel.db"
+    config.get_settings.cache_clear()
 
 
 def test_step_7_skips_runs_when_a_subflow_is_broken(client, sample_pdf):
@@ -615,7 +637,7 @@ def test_delete_job_removes_rows_files_worktree_and_suite_flows_but_keeps_its_br
     assert subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"]).returncode == 0
     assert str(st.data_dir / "worktrees" / job_id) not in subprocess.run(
         ["git", "-C", str(repo), "worktree", "list"], capture_output=True, text=True).stdout
-    with sqlite3.connect(st.data_dir / "testpilot.db") as db:
+    with sqlite3.connect(st.db_path) as db:
         for table in ("jobstep", "event", "flow", "run", "testcaseversion", "input", "llmcall"):
             assert db.execute(f"select count(*) from {table} where job_id = ?", (job_id,)).fetchone()[0] == 0, table
 
@@ -706,7 +728,7 @@ def test_flows_tab_shows_the_suite_tree_a_flow_beside_its_case_and_approves_one_
     sub = next(s["file"] for s in f["steps"] if s["file"])
     used = client.get(f"/api/jobs/{job_id}/suite/file", params={"path": sub}).json()
     assert used["role"] == "subflow" and flows[0]["path"] in used["used_by"]
-    assert client.get(f"/api/jobs/{job_id}/suite/file", params={"path": "../../testpilot.db"}).status_code == 404
+    assert client.get(f"/api/jobs/{job_id}/suite/file", params={"path": "../../sentinel.db"}).status_code == 404
 
     # approve one, undo, approve again; a flow using an ID the app doesn't have can't be approved
     t0 = flows[0]["tc_id"]

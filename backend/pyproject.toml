@@ -1,7 +1,7 @@
 [project]
-name = "testpilot"
+name = "sentinel"
 version = "0.4.0"
-description = "Sharpsell Test Pilot: PRD + Figma to test plans and Maestro flows"
+description = "Sharpsell Sentinel (was Test Pilot): PRD + Figma to test plans and Maestro flows"
 requires-python = ">=3.11"
 dependencies = [
   "fastapi>=0.115",
@@ -21,7 +21,7 @@ dependencies = [
 dev = ["pytest>=8", "pytest-asyncio>=0.23"]
 
 [project.scripts]
-testpilot = "app.cli:main"
+sentinel = "app.cli:main"
 
 [build-system]
 requires = ["hatchling"]

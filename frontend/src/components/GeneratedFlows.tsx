@@ -30,7 +30,7 @@ export function StateChip({ state }: { state: GenState }) {
   );
 }
 
-/** Steps 5-7 on the Flows tab: element IDs, the flows Test Pilot wrote, and which cases get flows. */
+/** Steps 5-7 on the Flows tab: element IDs, the flows Sentinel wrote, and which cases get flows. */
 export function GeneratedFlows({ jobId, stepsBusy }: { jobId: string; stepsBusy: boolean }) {
   const { data: gen, error } = useQuery({ queryKey: ["generated", jobId], queryFn: () => api.generated(jobId) });
   const [open, setOpen] = useState<number | null>(null);
@@ -50,7 +50,7 @@ export function GeneratedFlows({ jobId, stepsBusy }: { jobId: string; stepsBusy:
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-4 py-2.5">
           <div>
             <h3 className="text-sm font-semibold">
-              Flows Test Pilot wrote {gen.flows.length > 0 && <span className="font-normal text-slate-500">· {nPass} of {gen.flows.length} passed</span>}
+              Flows Sentinel wrote {gen.flows.length > 0 && <span className="font-normal text-slate-500">· {nPass} of {gen.flows.length} passed</span>}
             </h3>
             <p className="text-xs text-slate-500">
               {picked} of {gen.candidates.length} automated (auto_e2e) cases picked

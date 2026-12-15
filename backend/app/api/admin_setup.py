@@ -98,7 +98,7 @@ def put_admin_setup(job_id: str, body: dict):
 
 @router.get("/admin-setup/changed")
 def changed():
-    """Admin panels whose settings Test Pilot changed and no run is using: a put back failed, or Test Pilot was
+    """Admin panels whose settings Sentinel changed and no run is using: a put back failed, or Sentinel was
     stopped in the middle."""
     return [x for x in admin_setup.left_changed() if not runs.admin_busy(x["url"])]
 

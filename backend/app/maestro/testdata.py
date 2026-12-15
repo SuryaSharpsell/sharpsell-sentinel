@@ -1,6 +1,6 @@
 """Test data for flows: the values behind ${R_PHONE}, ${SELLER_A}, ${SOURCE_LINK}... per environment (uat, dev).
 
-Kept by Test Pilot in data/testdata/<env>.json (data/ is gitignored; nothing goes into the app repo):
+Kept by Sentinel in data/testdata/<env>.json (data/ is gitignored; nothing goes into the app repo):
     {"values": {"SELLER_A": "seller.a@...", ...},          # the same for every flow and run
      "lists":  {"R_PHONE": ["9000000101", ...]},            # one unused entry per flow per run, never reused
      "cases":  {"Commwiz_Sanity_02": {"R_PHONE": "9000000050"}},  # one case's own value: wins over both
@@ -29,7 +29,7 @@ VAR = re.compile(r"\$\{\s*([A-Z][A-Z0-9_]*)\s*(\|\|)?")
 GENERATORS = {
     "@random_phone": lambda: "9" + "".join(secrets.choice("0123456789") for _ in range(9)),  # 10 digits, new each run
 }
-BUILTIN = {"APP_ID", "WEB_URL", "LOGIN_EMAIL", "LOGIN_OTP", "TC_ID"}  # Test Pilot or the runner sets these
+BUILTIN = {"APP_ID", "WEB_URL", "LOGIN_EMAIL", "LOGIN_OTP", "TC_ID"}  # Sentinel or the runner sets these
 RUN_SKIP = shutil.ignore_patterns("reports", ".maestro", "__pycache__", ".DS_Store", "runs")
 
 

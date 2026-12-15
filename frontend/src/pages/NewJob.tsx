@@ -94,7 +94,7 @@ export default function NewJob() {
       </Link>
       <p className="eyebrow mt-4">New job</p>
       <h1 className="mt-1 text-3xl font-extrabold tracking-tight">Test one feature, end to end</h1>
-      <p className="mt-1 text-sm text-slate-600">One job = one feature. Tell Test Pilot what to test and give it a build or a web URL; it plans, writes, runs and reports. Fields marked * are required.</p>
+      <p className="mt-1 text-sm text-slate-600">One job = one feature. Tell Sentinel what to test and give it a build or a web URL; it plans, writes, runs and reports. Fields marked * are required.</p>
 
       <section className="card mt-6 space-y-4 p-5">
         <h2 className="flex items-center gap-2.5 text-base font-bold text-slate-900"><span className="flex h-7 w-7 items-center justify-center rounded-full bg-brand-600 text-sm text-white">1</span>Feature</h2>
@@ -179,7 +179,7 @@ export default function NewJob() {
         <div>
           <label className="label">Start from</label>
           <div className="flex flex-wrap gap-2">
-            {([["prd", "PRD + Figma", "Test Pilot writes the test cases from the PRD"],
+            {([["prd", "PRD + Figma", "Sentinel writes the test cases from the PRD"],
                ["testcases", "My test cases + Figma", "Your cases are the plan; Figma (and an optional PRD) show what they miss"]] as const).map(([k, label, hint]) => (
               <button key={k} type="button" onClick={() => setSource(k)}
                 className={`rounded-lg border px-3 py-2 text-left text-sm ${source === k ? "border-brand-400 bg-brand-50" : "border-slate-200 hover:bg-slate-50"}`}>
@@ -199,7 +199,7 @@ export default function NewJob() {
           required={source === "prd" && !dryRun && !prdLinks.trim()}
           accept=".pdf,.docx,.md,.txt"
           multiple
-          hint={(source === "testcases" ? "With a PRD, Test Pilot also checks your cases against its requirements and suggests the missing ones. " : "")
+          hint={(source === "testcases" ? "With a PRD, Sentinel also checks your cases against its requirements and suggests the missing ones. " : "")
             + "PDF, DOCX or Markdown. Add as many as the feature needs (PRD, addendum, rules sheet); they are read as one PRD. Text PDFs only, not scans."}
           files={prd}
           onChange={setPrd}
@@ -219,10 +219,10 @@ export default function NewJob() {
           {meta && !meta.checks.notion_token ? (
             <p className="hint text-amber-700">
               Needs NOTION_TOKEN in .env: Notion → Settings → Connections → Develop or manage integrations → New internal integration
-              (read content only). Then share the PRD page with it (••• → Connections) and restart Test Pilot.
+              (read content only). Then share the PRD page with it (••• → Connections) and restart Sentinel.
             </p>
           ) : (
-            <p className="hint">Share each page with your Test Pilot integration first (••• → Connections).</p>
+            <p className="hint">Share each page with your Sentinel integration first (••• → Connections).</p>
           )}
         </div>
         <div>
@@ -263,13 +263,13 @@ export default function NewJob() {
             Web URL {isAdmin && !dryRun && <span className="text-red-500">*</span>}
           </label>
           <input id="web" className="input" placeholder={isAdmin ? "https://<company host>/admin/" : "https://dev.sharpsell.ai/..."} value={webUrl} onChange={(e) => setWebUrl(e.target.value)} />
-          {isAdmin && <p className="hint">Paste the normal link. Test Pilot adds #e2e=1, which lets Maestro read the page; the deployed panel must have that switch.</p>}
+          {isAdmin && <p className="hint">Paste the normal link. Sentinel adds #e2e=1, which lets Maestro read the page; the deployed panel must have that switch.</p>}
         </div>
         {!isAdmin && adminApp && (
           <div>
             <label className="label" htmlFor="admin-url">Admin web app URL (optional)</label>
             <input id="admin-url" className="input" placeholder="https://<company host>/admin/" value={adminUrl} onChange={(e) => setAdminUrl(e.target.value)} />
-            <p className="hint">For cases that need admin settings first, such as a source being Locked. Test Pilot sets them in a hidden browser before the app starts, then puts them back. Use the test seller's company. You can add it later on the Run &amp; fix tab.</p>
+            <p className="hint">For cases that need admin settings first, such as a source being Locked. Sentinel sets them in a hidden browser before the app starts, then puts them back. Use the test seller's company. You can add it later on the Run &amp; fix tab.</p>
           </div>
         )}
       </section>

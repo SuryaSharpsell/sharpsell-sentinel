@@ -494,7 +494,7 @@ def test_job_from_test_cases_keeps_them_groups_them_and_suggests_missing(client,
     row14 = next(c for c in plan if c["source_tc_id"] == "U-014")
     assert row14["tc_id"].startswith("TC-CW-") and row14["group"] == "Share flow"  # no Feature: grouped by the AI
     sug = [c for c in plan if c["origin"] == "suggested"]
-    assert len(sug) == 1 and sug[0]["notes"].startswith("Suggested by Test Pilot. Missing:") and sug[0]["group"] == "Share flow"
+    assert len(sug) == 1 and sug[0]["notes"].startswith("Suggested by Sentinel. Missing:") and sug[0]["group"] == "Share flow"
     # the group can be edited before approving
     r = client.patch(f"/api/testcases/{by['CW-13']['id']}", json={"group": "conversation  screens"})
     assert r.status_code == 200 and r.json()["group"] == "Conversation screens"

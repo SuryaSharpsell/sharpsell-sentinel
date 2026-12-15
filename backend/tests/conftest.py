@@ -90,11 +90,11 @@ def isolated(tmp_path, monkeypatch):
     example, n = _re.subn(r'^repo_path = "[^"]*"', f'repo_path = "{admin}"', example, flags=_re.M)
     assert n == 1  # tests never touch the real admin panel repo
     cfg.write_text(_re.sub(r'^app_repo_path = .*$', f'app_repo_path = "{repo}"', example, flags=_re.M))
-    monkeypatch.setenv("TESTPILOT_CONFIG", str(cfg))
+    monkeypatch.setenv("SENTINEL_CONFIG", str(cfg))
     wrapper = tmp_path / "maestro"
     wrapper.write_text(f"#!/bin/sh\nexec {sys.executable} {Path(__file__).with_name('fake_maestro.py')} \"$@\"\n")
     wrapper.chmod(0o755)
-    monkeypatch.setenv("TESTPILOT_MAESTRO", str(wrapper))
+    monkeypatch.setenv("SENTINEL_MAESTRO", str(wrapper))
     monkeypatch.setattr(dev_mod, "list_devices", lambda: [dict(d) for d in FAKE_DEVICES])
     installs = []
     monkeypatch.setattr(dev_mod, "install_build", lambda *a: installs.append(a) or True)
@@ -102,7 +102,7 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.setattr(dev_mod, "boot", lambda platform, id: f"booting {id}")
     for k in ("LOGIN_EMAIL", "LOGIN_OTP", "ADMIN_LOGIN_EMAIL", "ADMIN_LOGIN_OTP"):
         monkeypatch.delenv(k, raising=False)
-    monkeypatch.setenv("TESTPILOT_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("SENTINEL_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setenv("FIGMA_TOKEN", "figma-test")
     monkeypatch.setenv("NOTION_TOKEN", "notion-test")

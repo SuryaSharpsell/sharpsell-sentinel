@@ -124,8 +124,8 @@ def boot(platform: str, device_id: str) -> str:
             raise DeviceError("The Android emulator is not installed (Android Studio > SDK Manager > Android Emulator)")
         if not SAFE_ID.match(device_id):
             raise DeviceError("No such emulator")
-        # started through a shell that exits at once, so the emulator isn't Test Pilot's child: restarting or
-        # closing Test Pilot leaves it running
+        # started through a shell that exits at once, so the emulator isn't Sentinel's child: restarting or
+        # closing Sentinel leaves it running
         subprocess.run(["/bin/sh", "-c", 'nohup "$0" -avd "$1" >/dev/null 2>&1 &', emulator, device_id],
                        stdin=subprocess.DEVNULL, start_new_session=True, timeout=10)
         return "Emulator is starting; it shows up as booted in about a minute"

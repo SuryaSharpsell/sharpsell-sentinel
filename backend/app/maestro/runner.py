@@ -24,7 +24,7 @@ from pathlib import Path
 
 from sqlmodel import select
 
-from app.config import Settings, get_settings
+from app.config import Settings, env, get_settings
 from app.db import session
 from app.db.models import Input, Job, Run, RunResult, now
 from app.events import bus
@@ -41,8 +41,8 @@ DRIVER_RETRIES = 1  # Maestro's driver often dies on its first start (or when St
 
 
 def maestro_bin() -> str | None:
-    if os.environ.get("TESTPILOT_MAESTRO"):  # tests point this at a fake maestro
-        return os.environ["TESTPILOT_MAESTRO"]
+    if exe := env("MAESTRO"):  # tests point this at a fake maestro
+        return exe
     return shutil.which("maestro") or next(
         (str(p) for p in [Path.home() / ".maestro" / "bin" / "maestro"] if p.is_file()), None)
 
@@ -103,7 +103,7 @@ def build_for(job_id: str, platform: str) -> tuple[Path, str] | None:
 
 
 def suite_for(run: Run) -> Path:
-    """Folder the run starts in: Test Pilot's draft suite for its own flows, else the app repo's suite."""
+    """Folder the run starts in: Sentinel's draft suite for its own flows, else the app repo's suite."""
     return Path(run.suite_dir) if run.suite_dir else _settings_for(run).maestro_dir
 
 
@@ -169,7 +169,7 @@ def maestro_log_error(log: Path) -> str | None:
             detail = next((l.strip() for l in lines[i + 1 : i + 4] if l.strip() and not l.strip().startswith("at ")), "")
             msg = (detail or line.split("[ERROR]", 1)[1]).strip()
             if "Device server died" in msg or "UNAVAILABLE" in msg:
-                msg += ("\n\nMaestro's driver could not start on the device (Test Pilot already retried once). Close Maestro Studio "
+                msg += ("\n\nMaestro's driver could not start on the device (Sentinel already retried once). Close Maestro Studio "
                         "if it is connected to this device (both use the same driver), then run again; if it keeps failing, "
                         "restart the emulator, and check that the Mac isn't out of local "
                         "ports (netstat -an -p tcp | grep -c TIME_WAIT should be in the hundreds, not ~16000).")
@@ -316,7 +316,7 @@ class RunManager:
                 _emit(run, "run.finished", f"Run {run.id} on {label}: " + ("cancelled" if cancelled else err),
                       level="warn" if cancelled else "error", status=run.status, passed=0, failed=0)
                 return run
-        if run.suite_dir and files:  # Test Pilot's flows: each gets its own test data, in a copy of the suite
+        if run.suite_dir and files:  # Sentinel's flows: each gets its own test data, in a copy of the suite
             from app.maestro import testdata
 
             per, missing = testdata.take(job.environment, cwd, files, run.id)
@@ -402,7 +402,7 @@ class RunManager:
         return await asyncio.shield(self._admin_back[key])
 
     async def admin_put_back(self, url: str, out: Path | None = None, run: Run | None = None) -> str | None:
-        """Sets everything Test Pilot changed in this panel to its normal value. Returns why it couldn't, or None."""
+        """Sets everything Sentinel changed in this panel to its normal value. Returns why it couldn't, or None."""
         key = admin_setup.norm_url(url)
         out = out or get_settings().data_dir / "admin_settings" / "put-back" / datetime.now().strftime("%Y%m%d-%H%M%S")
         async with self._locks[f"admin:{key}"]:
@@ -546,6 +546,6 @@ runs = RunManager()
 def recover_interrupted_runs() -> None:
     with session() as s:
         for r in s.exec(select(Run).where(Run.status.in_(["queued", "running"]))).all():
-            r.status, r.error, r.ended_at = "error", "Test Pilot was stopped during this run", now()
+            r.status, r.error, r.ended_at = "error", "Sentinel was stopped during this run", now()
             s.add(r)
         s.commit()

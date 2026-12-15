@@ -15,7 +15,7 @@ from contextlib import contextmanager
 
 from app.config import get_settings
 
-log = logging.getLogger("testpilot.keepawake")
+log = logging.getLogger("sentinel.keepawake")
 _lock = threading.Lock()
 _holders = 0
 _proc: subprocess.Popen | None = None

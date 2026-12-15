@@ -1,4 +1,4 @@
-"""Test Pilot's draft suite for steps 6-8: data/jobs/<job>/suite/ is a copy of the app repo's Maestro suite
+"""Sentinel's draft suite for steps 6-8: data/jobs/<job>/suite/ is a copy of the app repo's Maestro suite
 (config.yaml, subflows/, make_evidence_report.py, the existing flows) with the job's own flows in
 <suite>/<feature-slug>/, so `runFlow: ../subflows/login.yaml` works exactly as it will in the app repo.
 The app repo is only read; step 9 commits the passed flows to the branch testpilot/<feature-slug>.
@@ -82,7 +82,7 @@ def web_wrapper(flow_rel: str, case: dict, web_url: str, panel: bool = False) ->
     keep = "?e2e=1"
     if panel:
         expr, keep = f"${{WEB_URL || '{panel_url(web_url)}'}}", "#e2e=1"
-    text = (f"# Web version of ../{name}, written by Test Pilot. WEB_URL overrides the site; keep {keep}.\n"
+    text = (f"# Web version of ../{name}, written by Sentinel. WEB_URL overrides the site; keep {keep}.\n"
             f"url: {expr}\nname: \"{case['tc_id']}: {case['title'][:90].replace(chr(34), chr(39))} (Web)\"\n"
             f"tags:\n" + "".join(f"  - {t}\n" for t in ["web", case['tc_id'], *([case['priority']] if case.get('priority') else [])]) +
             f"env:\n  APP_ID: {expr}\n---\n- runFlow: ../{name}\n")

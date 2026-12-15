@@ -53,7 +53,7 @@ class MaestroMCP:
         self._p = subprocess.Popen([self.maestro, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, text=True, cwd=self.cwd)
         self._rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
-                                 "clientInfo": {"name": "testpilot", "version": "1"}})
+                                 "clientInfo": {"name": "sentinel", "version": "1"}})
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized"})
 
     def _send(self, msg: dict) -> None:
@@ -215,7 +215,7 @@ class LiveScreen:
         body = a["steps"]
         base = self.root / self.slug
         check_steps(body, self.root, base)
-        probe = base / ".testpilot_probe.yaml"  # a file next to the flows, so runFlow: subflows/... resolves
+        probe = base / ".sentinel_probe.yaml"  # a file next to the flows, so runFlow: subflows/... resolves
         head = f"appId: {self.app_id}\n---\n" if self.app_id else "---\n"
 
         def go():

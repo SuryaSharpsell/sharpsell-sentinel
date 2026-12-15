@@ -97,7 +97,7 @@ const RULES: Rule[] = [
   })],
   [/No CDP page target/i, () => ({
     headline: "The browser for the web test wasn't open.",
-    hint: "Run it again; Test Pilot opens a fresh browser each run.",
+    hint: "Run it again; Sentinel opens a fresh browser each run.",
   })],
   [/Unknown Property: (\w+) at (\S+)/i, (m) => ({
     headline: `The flow file has a mistake: "${m[1]}" isn't something Maestro understands (${m[2]}).`,

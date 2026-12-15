@@ -1,6 +1,6 @@
 """Deleting a job: its rows, its files (data/jobs/<id>) and its git worktree (data/worktrees/<id>).
 
-The job's local branch testpilot/<slug> in the app repo is kept: it holds work that was committed, and Test Pilot
+The job's local branch testpilot/<slug> in the app repo is kept: it holds work that was committed, and Sentinel
 never deletes branches. Flows the job passed leave the shared suite (it is rebuilt from the remaining jobs).
 A job can't be deleted while a step or a run of it is working, and the hidden Suite job can't be deleted at all.
 """

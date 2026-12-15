@@ -99,7 +99,7 @@ def _run(ctx: StepContext) -> StepResult:
     web_url = next((i.url for i in ctx.inputs("web_url") if i.url), None)
     maestro = maestro_bin()
     ctx.log(f"Writing flows for {len(chosen)} case(s) in {', '.join(sorted(s + '/' for s in slugs))} of the draft suite"
-            + ("" if maestro else " (Maestro CLI not found, so only Test Pilot's own lint checks them)"))
+            + ("" if maestro else " (Maestro CLI not found, so only Sentinel's own lint checks them)"))
 
     known = id_set(job.id, ctx.settings)
     if known is None:

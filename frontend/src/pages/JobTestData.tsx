@@ -258,7 +258,7 @@ function CaseForm({ tc, data, names, edit, setEdit, ready, saving, onNext, hasNe
       </div>
 
       <footer className="flex items-center justify-between gap-3 border-t border-slate-100 bg-white px-6 py-3">
-        <p className="text-xs text-slate-500">Values are kept by Test Pilot for {data.env.toUpperCase()} only (never in the app repo).</p>
+        <p className="text-xs text-slate-500">Values are kept by Sentinel for {data.env.toUpperCase()} only (never in the app repo).</p>
         <button className="btn-primary" disabled={saving} onClick={onNext}>
           {hasNext ? "Save and next case →" : "Save"}
         </button>

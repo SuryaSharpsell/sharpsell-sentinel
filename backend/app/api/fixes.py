@@ -16,7 +16,7 @@ router = APIRouter(prefix="/api")
 
 
 def flow_for_result(run: Run, res: RunResult) -> Flow | None:
-    """The Test Pilot flow behind a result: from the run's job, or for a Suite page run, the job that wrote it."""
+    """The Sentinel flow behind a result: from the run's job, or for a Suite page run, the job that wrote it."""
     stem = res.flow_file
     with session() as s:
         if run.job_id == library.SUITE_JOB:
@@ -25,7 +25,7 @@ def flow_for_result(run: Run, res: RunResult) -> Flow | None:
                     if stem in {Path(x["file"]).stem, Path(x["web_file"] or "").stem}:
                         return s.exec(select(Flow).where(Flow.job_id == x["job_id"], Flow.tc_id == x["tc_id"])).first()
             return None
-        if not run.suite_dir:  # the app repo's own suite: not Test Pilot's flows
+        if not run.suite_dir:  # the app repo's own suite: not Sentinel's flows
             return None
         return next((f for f in s.exec(select(Flow).where(Flow.job_id == run.job_id)).all() if Path(f.path).stem == stem), None)
 
@@ -56,7 +56,7 @@ async def fix_result(result_id: int):
         raise HTTPException(409, "Wait for the run to finish")
     f = flow_for_result(run, res)
     if f is None:
-        raise HTTPException(400, "This flow isn't one of Test Pilot's (it's the app repo's own suite), so it can't be fixed here")
+        raise HTTPException(400, "This flow isn't one of Sentinel's (it's the app repo's own suite), so it can't be fixed here")
     with session() as s:
         dup = s.exec(select(FixItem).where(FixItem.flow_id == f.id, FixItem.platform == run.platform,
                                            FixItem.status.in_(OPEN))).first()

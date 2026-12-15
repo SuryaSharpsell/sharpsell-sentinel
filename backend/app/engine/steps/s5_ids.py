@@ -60,7 +60,7 @@ def uploaded_ids(job_id: str) -> list[semantics.SemanticsId]:
 
 def app_ids(job_id: str, settings=None) -> list[semantics.SemanticsId]:
     """Every semantics ID the app has: the feature's code folder (when the app repo is here) plus the uploaded
-    list. Flows may use only these; Test Pilot never makes one up."""
+    list. Flows may use only these; Sentinel never makes one up."""
     with session() as s:
         job = s.get(Job, job_id)
     settings = settings or get_settings()

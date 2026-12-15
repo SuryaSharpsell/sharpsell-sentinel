@@ -1,4 +1,4 @@
-"""Each flow Test Pilot writes carries its test case's priority as a tag (P0-P3), so the suite can be run by priority
+"""Each flow Sentinel writes carries its test case's priority as a tag (P0-P3), so the suite can be run by priority
 with Maestro alone (`maestro test --include-tags=P0`) and a reader of the YAML sees it.
 
 The test case is the source of truth: when its priority changes, set_tag() rewrites the tag in the flow and its web

@@ -66,7 +66,7 @@ export function TestDataCard({ jobId, defaultOpen = false }: { jobId: string; de
             A <b>list</b> gives each flow in each run its own unused entry, never reused: use it for numbers that must be new to the
             backend. <b>Per case</b> gives one case its own value (a number in a particular state, from its preconditions); it wins over both.
             The value <span className="font-mono">@random_phone</span> makes a new random 10-digit number for each flow on every run (for
-            "not in the DB" cases; never for a flow that sends a real message). Kept by Test Pilot (data/testdata/{data.env}.json), never in the app repo; each run writes them into its own copy of the flows.
+            "not in the DB" cases; never for a flow that sends a real message). Kept by Sentinel (data/testdata/{data.env}.json), never in the app repo; each run writes them into its own copy of the flows.
           </p>
           <ul className="divide-y divide-slate-100">
             {rows.map((r, i) => {

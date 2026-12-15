@@ -197,7 +197,7 @@ def test_put_back_after_a_stop_and_jobs_without_an_admin_url(client, sample_pdf,
     assert r.status_code == 400 and "Admin web app URL" in r.json()["detail"]
     assert client.put(f"/api/jobs/{job_id}/admin-setup", json={"url": "ftp://x"}).status_code == 400
 
-    # Test Pilot stopped in the middle of a setup: the value is unknown, so it is shown and can be put back
+    # Sentinel stopped in the middle of a setup: the value is unknown, so it is shown and can be put back
     admin_setup.save_normal(ADMIN, {LMS: {"MODE": "open"}})
     admin_setup.mark(ADMIN, {LMS: {"MODE": "locked"}}, unknown=True)
     assert client.get("/api/admin-setup/changed").json() == [{"url": ADMIN.rstrip("/"), "back": {LMS: {"MODE": "open"}},

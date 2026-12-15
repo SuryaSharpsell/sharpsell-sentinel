@@ -1,4 +1,4 @@
-"""Commits Test Pilot's output to a local branch in the app repo without touching the user's checkout:
+"""Commits Sentinel's output to a local branch in the app repo without touching the user's checkout:
 the branch lives in its own git worktree under data/worktrees/. Never pushes."""
 from __future__ import annotations
 

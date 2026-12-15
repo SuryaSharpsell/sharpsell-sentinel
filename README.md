@@ -1,4 +1,6 @@
-# Test Pilot (Sharpsell)
+# Sentinel (Sharpsell)
+
+Sentinel was called Test Pilot. The old names still work for now: `./testpilot` runs `./sentinel`, `TESTPILOT_*` variables are read when the `SENTINEL_*` one isn't set, and an existing `data/testpilot.db` keeps being used. Git branches keep their `testpilot/` prefix (`testpilot/<feature>`, `testpilot/suite`) so existing branches still match.
 
 Local web app that takes a PRD, Figma and builds, and walks a feature through the 9-step test pipeline:
 inputs → requirements and PRD gaps → test plan → review → element IDs → Maestro flows → run and fix → suite run → report.
@@ -16,13 +18,13 @@ inputs → requirements and PRD gaps → test plan → review → element IDs �
 - **Versions**: v0 = uploaded file, v1 = AI plan, then a new version on the first edit after an approval, on Regenerate, and on each re-uploaded file. Edits to an unapproved version update it in place (each edit is logged). Approved versions and v0 are never changed
 - **Compare**: any two versions (shortcuts: uploaded vs AI plan, previous vs latest). Summary counts, changed cells highlighted, click a row for old and new side by side, plus a requirement coverage view (gained and lost)
 - **Export**: XLSX with 4 sheets (Test cases, Requirements, Manual list, Changes; Changes is filled when you download from Compare) and CSV (Test cases only, UTF-8 with BOM). The XLSX has Priority and Type dropdowns, and uploading it back creates a new version whose diff shows exactly what you changed
-- **Flows and runs tab** (M4): pick iOS / Android / web, a device (Boot buttons for shut-down simulators and AVDs; a booted emulator keeps running when Test Pilot restarts), and **this job's test cases by priority** (a chip per priority in the plan with flows written / automated cases, e.g. P1 · 0/117; the flows Test Pilot wrote run from the job's draft suite, and **Write N flows** starts steps 6-7 for the cases that have none), or flows picked from the app repo's suite (with select-all by priority), then Run. Each flow shows step 7's verdict in words: passed 3 runs in a row, or couldn't pass and why. While it runs: "Running 2 of 5: TC-…" with a progress bar, and the device's screen beside the steps (about once a second; Android's notification prompt is granted before each run so it can't cover the app). Each Maestro step ticks off live. Results per flow with the failing step, error and screenshot, and a link to `evidence.html` (built by the app repo's own `make_evidence_report.py`). Flow list with last result per platform and a read-only YAML view. Open Maestro Studio button
+- **Flows and runs tab** (M4): pick iOS / Android / web, a device (Boot buttons for shut-down simulators and AVDs; a booted emulator keeps running when Sentinel restarts), and **this job's test cases by priority** (a chip per priority in the plan with flows written / automated cases, e.g. P1 · 0/117; the flows Sentinel wrote run from the job's draft suite, and **Write N flows** starts steps 6-7 for the cases that have none), or flows picked from the app repo's suite (with select-all by priority), then Run. Each flow shows step 7's verdict in words: passed 3 runs in a row, or couldn't pass and why. While it runs: "Running 2 of 5: TC-…" with a progress bar, and the device's screen beside the steps (about once a second; Android's notification prompt is granted before each run so it can't cover the app). Each Maestro step ticks off live. Results per flow with the failing step, error and screenshot, and a link to `evidence.html` (built by the app repo's own `make_evidence_report.py`). Flow list with last result per platform and a read-only YAML view. Open Maestro Studio button
 - Runs use the same command line as `Maestro/run_report.sh` (APP_ID, HTML-DETAILED report, `--debug-output`, run from the suite folder so `config.yaml` and its excluded tags apply). One run at a time per device; others queue. The job's build is installed first unless the device already has that exact build (sha256)
-- Step 5 **Element IDs** (M5): searches the feature's code (`[flows] code_path`, or the job's own folder set on the Flows tab) for `*SemanticsIds` files and `Semantics(identifier:)`, and reads the uploaded semantics ID list if there is one (Flows tab > Element IDs > Upload ID list, or on New job; CSV `semantics_id,screen,element`, JSON or one ID per line, `{name}` for patterns; works without the app code on this Mac). Claude lists the elements each approved `auto_e2e` case touches and picks an existing ID; when the app has none it suggests a name for the app team. Code checks every ID against the app (defined? used by a widget?). Result: the ID contract on the Flows tab and `proposed_ids.patch` (constants for the missing IDs, added to the feature's IDs file; `git apply --check`-clean, never applied by Test Pilot)
-- Step 6 **Write flows** (M5): one Maestro flow per picked case, written by Claude with file tools (read the suite's README, subflows and flows; write only in `<suite>/<feature>/`; lint until it passes). Works in a per-job copy of the suite (`data/jobs/<job>/suite/`), so the app repo is only read. Cases that run on web also get a web wrapper like the suite's `web/` flows. Which cases: **Pick cases** on the Flows tab, else `[flows] priorities` / `max_cases` (default: P0, up to 10). Flows use only the app's semantics IDs (its code plus the uploaded list); Test Pilot never makes one up. A case that needs an element the app has no ID for gets no flow: it is blocked as "no ID in the app" and listed with the missing elements. A retry rewrites flows that no longer pass lint. After step 6, step 7 waits until you approve the flows on the Flows tab (**Review the flows** > **Approve**; unticked flows leave the pick; `[flows] review = false` turns the gate off)
-- `maestro/lint.py` checks the spec's 8 conventions (`appId: ${APP_ID}`, name and tags with case and requirement IDs, `id:` selectors (text only in copy assertions, as a warning), no fixed waits, ends with an assertion, no per-platform copies, no accounts or OTPs, send flows tagged `sends-message`; and every `id:` is one of the app's semantics IDs), plus `maestro check-syntax`. It also follows every `runFlow` down: each file must exist, no chain may loop back on itself, and the subflows Test Pilot wrote in the feature folder must pass the subflow rules. Step 7 runs this before a flow's first device run, so a subflow another fix broke is caught as lint instead of failing every run
+- Step 5 **Element IDs** (M5): searches the feature's code (`[flows] code_path`, or the job's own folder set on the Flows tab) for `*SemanticsIds` files and `Semantics(identifier:)`, and reads the uploaded semantics ID list if there is one (Flows tab > Element IDs > Upload ID list, or on New job; CSV `semantics_id,screen,element`, JSON or one ID per line, `{name}` for patterns; works without the app code on this Mac). Claude lists the elements each approved `auto_e2e` case touches and picks an existing ID; when the app has none it suggests a name for the app team. Code checks every ID against the app (defined? used by a widget?). Result: the ID contract on the Flows tab and `proposed_ids.patch` (constants for the missing IDs, added to the feature's IDs file; `git apply --check`-clean, never applied by Sentinel)
+- Step 6 **Write flows** (M5): one Maestro flow per picked case, written by Claude with file tools (read the suite's README, subflows and flows; write only in `<suite>/<feature>/`; lint until it passes). Works in a per-job copy of the suite (`data/jobs/<job>/suite/`), so the app repo is only read. Cases that run on web also get a web wrapper like the suite's `web/` flows. Which cases: **Pick cases** on the Flows tab, else `[flows] priorities` / `max_cases` (default: P0, up to 10). Flows use only the app's semantics IDs (its code plus the uploaded list); Sentinel never makes one up. A case that needs an element the app has no ID for gets no flow: it is blocked as "no ID in the app" and listed with the missing elements. A retry rewrites flows that no longer pass lint. After step 6, step 7 waits until you approve the flows on the Flows tab (**Review the flows** > **Approve**; unticked flows leave the pick; `[flows] review = false` turns the gate off)
+- `maestro/lint.py` checks the spec's 8 conventions (`appId: ${APP_ID}`, name and tags with case and requirement IDs, `id:` selectors (text only in copy assertions, as a warning), no fixed waits, ends with an assertion, no per-platform copies, no accounts or OTPs, send flows tagged `sends-message`; and every `id:` is one of the app's semantics IDs), plus `maestro check-syntax`. It also follows every `runFlow` down: each file must exist, no chain may loop back on itself, and the subflows Sentinel wrote in the feature folder must pass the subflow rules. Step 7 runs this before a flow's first device run, so a subflow another fix broke is caught as lint instead of failing every run
 - Step 7 **Run and fix** (M5): runs each flow on iOS, then Android, then web (where the case and job have a build or web URL). With no device running for a platform it starts the first simulator / AVD on the Mac and waits for it (`[maestro] auto_boot`), and installs the job's build when the device doesn't have it. While any step or run is working, the Mac is kept awake with `caffeinate -ims` (`[maestro] keep_awake`; a closed lid on battery still sleeps). While writing (step 6) or fixing (step 7) a flow, the AI can look at the booted simulator / emulator through Maestro's own MCP server (`maestro mcp`): `look_at_screen` lists the real IDs and texts on screen, and `try_steps` runs a few commands to reach a screen (never a send, another app or clearState; it waits while a run uses the device). Turn it off with `[maestro] live_screen = false`. 3 passes in a row = passed. On a failure Claude gets the error, failed step, on-screen elements (Maestro's hierarchy) and the screenshot, and fixes the flow or gives up with a cause; after 5 failed runs the platform is blocked with a cause (missing ID, app bug, test data, environment). A selector whose ID step 5 found missing blocks at once, without paying for a fix. Two checks on the AI's fixes: a fix that stops checking the flow's end state (the IDs it asserts after its last action, when the app has them) is put back, so a test can't be gutted into a pass; and a "missing ID" block naming an ID the app code has becomes "test data" (the ID exists but wasn't on screen). Pilot numbers (first-run pass rate, fixes) go to `pilot_metrics.json` and the Flows tab
-- **Flows tab** (M5): Element IDs card (counts, list, code folder, Download IDs patch), the flows Test Pilot wrote with state and result per platform, a panel per flow (YAML, web wrapper, last error, lint, runs), and the case picker
+- **Flows tab** (M5): Element IDs card (counts, list, code folder, Download IDs patch), the flows Sentinel wrote with state and result per platform, a panel per flow (YAML, web wrapper, last error, lint, runs), and the case picker
 - Step 8 **Run suite**: runs the flows step 7 passed (from the draft suite) on each platform (starting a device as step 7 does); a job without any runs the app repo's default suite (web if the job has only a web URL)
 - **The app keeps running between cases** (lint rule 10): a flow starts with its group's start subflow `<group>/subflows/start.yaml`, which keeps the running app (`launchApp: stopApp: false`) and relaunches only when the app isn't on the group's entry screen. Nothing else restarts the app unless the case is tagged `fresh-app`
 - **Test suite** page: one shared suite of every flow step 7 passed, from every job, grouped by feature (`data/suite/`). Each group has `_suite.yaml` and the top level `testpilot_suite.yaml` (Maestro workspace configs: ordered, carry on after a failure, leave out flows that send a message), so `maestro test --config share-flow/_suite.yaml share-flow` runs a group from the CLI. Run a group or the whole suite on a device from the page (one Maestro session, the app already installed); **Commit** puts the suite on the local branch `testpilot/suite` (never pushed)
@@ -46,10 +48,10 @@ cp config.example.toml config.toml                   # edit app_repo_path if sha
 export ANTHROPIC_API_KEY=sk-ant-...                  # needed for steps 2 and 3
 export FIGMA_TOKEN=figd_...                          # Figma > Settings > Security > Personal access tokens (read-only)
 export NOTION_TOKEN=ntn_...                          # optional, for PRDs in Notion (see below)
-# ... or put the same KEY=value lines in .env next to this README (gitignored; ./testpilot loads it)
+# ... or put the same KEY=value lines in .env next to this README (gitignored; ./sentinel loads it)
 ```
 
-For runs: Maestro CLI (`curl -Ls https://get.maestro.mobile.dev | bash`, the version in `config.toml [maestro]`), Xcode with an iOS Simulator, Android Studio with an AVD. Test Pilot finds `adb`, `emulator` and `aapt2` in the Android SDK folder (`~/Library/Android/sdk` or `ANDROID_HOME`) without PATH changes. QA login values for flows (`LOGIN_EMAIL`, `LOGIN_OTP`) can go in `.env`; they are passed to Maestro with `-e`.
+For runs: Maestro CLI (`curl -Ls https://get.maestro.mobile.dev | bash`, the version in `config.toml [maestro]`), Xcode with an iOS Simulator, Android Studio with an AVD. Sentinel finds `adb`, `emulator` and `aapt2` in the Android SDK folder (`~/Library/Android/sdk` or `ANDROID_HOME`) without PATH changes. QA login values for flows (`LOGIN_EMAIL`, `LOGIN_OTP`) can go in `.env`; they are passed to Maestro with `-e`.
 
 ### Claude or a local model
 
@@ -69,7 +71,7 @@ ollama pull qwen3-coder:30b   # writing and fixing flows: tool calling and YAML 
 ollama pull qwen3:30b         # requirements, plans, small tasks (18.6 GB)
 ```
 
-Then in the Ollama app set **Settings → Context length** to 32k or more (or start it with `OLLAMA_CONTEXT_LENGTH=32768 ollama serve`). Ollama's default is too small for PRD sections and test plans and it cuts long prompts without an error; Test Pilot notices and tells you. Local calls show in `llm_calls` as `local:<model>`.
+Then in the Ollama app set **Settings → Context length** to 32k or more (or start it with `OLLAMA_CONTEXT_LENGTH=32768 ollama serve`). Ollama's default is too small for PRD sections and test plans and it cuts long prompts without an error; Sentinel notices and tells you. Local calls show in `llm_calls` as `local:<model>`.
 
 What to expect: on a 48 GB M4 Pro these 30B mixture-of-experts models are fast enough, but both can't stay loaded with a large context, so Ollama swaps them between steps (a short pause). To avoid that, set all three `[local.models]` to `qwen3-coder:30b`. Plans from a local model are noticeably less thorough than Claude Opus; flows need more fix rounds than with Sonnet. A practical mix: Claude for steps 2-3 (a few calls per feature), local for steps 5-7 (the many calls). `gpt-oss:20b` (13.8 GB) is a lighter alternative; for step 7 fixes that also read the failure screenshot, use a vision model such as `qwen3-vl:30b` as the write model and set `[local] vision = true`.
 
@@ -84,7 +86,7 @@ No integration allowed in your workspace? Export the page (••• → Export 
 ## Run
 
 ```bash
-./testpilot ui        # opens http://127.0.0.1:7777
+./sentinel ui         # opens http://127.0.0.1:7777
 ```
 
 The first run installs Python packages into `backend/.venv`. The built UI is in `frontend/dist`; if it's missing, the launcher builds it with npm.
@@ -96,7 +98,7 @@ Try it in this order:
 4. **Round trip:** Download XLSX, change a priority and delete a row in Excel, then **Upload edited file**. Compare previous vs latest shows just those changes.
 5. **Flows (M5):** before approving, open **Flows and runs → Pick cases** and pick 2–3 `auto_e2e` cases. Approve (step 7 starts the emulator if none is running), and watch steps 5–7: the Element IDs card, each flow going ready → running → (fixing) → passed or blocked, and the emulator window. Click a flow for its YAML and runs. For a job that is already past step 4, pick cases and click **Write flows**, or Retry step 5.
 
-No API key handy? `TESTPILOT_FAKE_AI=1 ./testpilot ui` runs every step with an offline stand-in for Claude (placeholder text, for trying the screens only).
+No API key handy? `SENTINEL_FAKE_AI=1 ./sentinel ui` runs every step with an offline stand-in for Claude (placeholder text, for trying the screens only).
 
 ### Runs: what to know
 
@@ -104,7 +106,7 @@ No API key handy? `TESTPILOT_FAKE_AI=1 ./testpilot ui` runs every step with an o
 - **Android**: if the emulator already has the app signed with another key (e.g. a debug build from Android Studio), install fails; uninstall it first (`adb uninstall <app id>`, clears its data) or untick "Install this job's build".
 - **"Device server died during 'deviceInfo'"** means Maestro's own driver couldn't start on the device. Try again once; then restart the emulator. Seen with Maestro 2.11 on an Android 16 (API 36) emulator; an API 34/35 AVD is the safer choice.
 - **Web** runs the `web/` flows in Maestro's Chrome with the job's web URL as `WEB_URL`; the site needs the app's `?e2e=1` switch (see the suite README). The browser is 1440x900 like `run_report.sh` (`[maestro] web_screen_size`); at Maestro's default 1024x625 the web app hides some buttons and the flows fail.
-- **Flows Test Pilot writes** (steps 6–7) run from `data/jobs/<job>/suite/`, a copy of the app repo's suite refreshed at step 6, so `../subflows/...` works as it will in the app repo. In sharp-sell the `Maestro/` folder isn't committed yet, so the `testpilot/` branch gets the new flows without the shared subflows; commit `Maestro/` there first. A flow blocked on a missing ID passes once the app has the ID: apply `proposed_ids.patch` (each constant still needs a `Semantics` widget where the element is drawn), rebuild, and Retry step 7.
+- **Flows Sentinel writes** (steps 6–7) run from `data/jobs/<job>/suite/`, a copy of the app repo's suite refreshed at step 6, so `../subflows/...` works as it will in the app repo. In sharp-sell the `Maestro/` folder isn't committed yet, so the `testpilot/` branch gets the new flows without the shared subflows; commit `Maestro/` there first. A flow blocked on a missing ID passes once the app has the ID: apply `proposed_ids.patch` (each constant still needs a `Semantics` widget where the element is drawn), rebuild, and Retry step 7.
 - Run output lives in `data/jobs/<job>/runs/<run>/` (`evidence.html`, `report.html`, `evidence/`, `maestro-output.txt`, `command.txt`). Nothing is written into the app repo except by step 9's branch.
 
 ### Admin web app
@@ -115,13 +117,13 @@ New job asks what to test: the Sharpsell app (then Common, Standalone or both, w
 |---|---|---|
 | Repo (step 5 reads IDs, step 9 commits) | `app_repo_path` | `[apps.admin] repo_path` |
 | Login | `LOGIN_EMAIL`, `LOGIN_OTP` | `ADMIN_LOGIN_EMAIL`, `ADMIN_LOGIN_OTP` (flows still read `LOGIN_EMAIL` / `LOGIN_OTP`) |
-| Test switch | `?e2e=1` | `#e2e=1`, added to the URL by Test Pilot |
+| Test switch | `?e2e=1` | `#e2e=1`, added to the URL by Sentinel |
 | Shared Test suite page | yes | no, its flows stay in the job and on the admin repo's branch |
 
 Before the first run:
 
 1. The deployed panel must have the `#e2e=1` switch and the login IDs (`admin_login_email`, `admin_login_phone`, `admin_login_type_email`, `admin_login_submit`, `admin_login_otp`, `admin_home`). Without them Maestro sees an empty page.
-2. Put a test admin with a fixed OTP in `.env` and restart Test Pilot. Use a test company: admin tests change its settings for everyone.
+2. Put a test admin with a fixed OTP in `.env` and restart Sentinel. Use a test company: admin tests change its settings for everyone.
 3. Keep the checkout at `repo_path` up to date: step 5 reads the semantics IDs from the files on disk.
 
 Admin flows use semantics IDs only, like the app's. While the panel has few IDs, expect many cases to stop as "missing ID"; step 5 gives a patch that adds them. If the admin repo has no `Maestro/` suite, the job starts from `backend/app/maestro/starter_admin/`, and step 9 commits it with the flows.
@@ -138,7 +140,7 @@ Admin: set number masking | MASKING=on
 
 That panel lists the actions and their values. Step 3 writes these lines when the job has an admin URL, and step 4 marks lines it can't use.
 
-For each run, Test Pilot:
+For each run, Sentinel:
 
 1. Logs in to the admin panel in a hidden browser (`ADMIN_LOGIN_EMAIL` / `ADMIN_LOGIN_OTP`) and changes only the settings that differ. Evidence: `runs/<run>/admin/`.
 2. Closes the app fully (login is kept), so it reads the new settings when it starts.
@@ -150,7 +152,7 @@ Cases with no `Admin:` line run first, then cases are grouped by the settings th
 Keep the company safe:
 
 - Enter each setting's normal value once (Run & fix > Admin settings). A case whose setting has no normal value does not run.
-- Settings are put back after pass, fail and cancel. If Test Pilot was stopped midway, the home page shows **Admin settings left changed** with a **Put back** button.
+- Settings are put back after pass, fail and cancel. If Sentinel was stopped midway, the home page shows **Admin settings left changed** with a **Put back** button.
 - Runs on the same admin URL wait for each other.
 - The app re-reads its share config in the background after start, with no "done" signal, so a very fast first step could still see the old value. Flows wait for the screen that shows it.
 
@@ -163,7 +165,7 @@ Download and upload use the same headers, in this order: ID, Title, Requirement,
 ## Folders
 
 ```text
-testpilot                 launcher: ./testpilot ui
+sentinel                  launcher: ./sentinel ui (./testpilot: old name, runs it)
 config.example.toml       copy to config.toml (gitignored)
 backend/app/
   api/                    REST (jobs.py) and WebSocket (ws.py)
@@ -182,19 +184,19 @@ backend/app/
                           run_agent = tool-use loop for steps 6-7 (each turn logged)
   agents/prompts/         one .md prompt per AI step (versioned); rubric.md = manual vs automation rubric
   agents/local.py         local models through an OpenAI-compatible API (Ollama, LM Studio, llama.cpp, MLX)
-  agents/fake.py          offline stand-in for Claude (TESTPILOT_FAKE_AI=1, tests)
+  agents/fake.py          offline stand-in for Claude (SENTINEL_FAKE_AI=1, tests)
   parsers/                prd, notion, figma, testcases, builds
   db/models.py            SQLite tables
 backend/tests/            pytest (63 tests: fake AI, Figma, Notion, a fake `maestro` and a throwaway app repo)
 frontend/src/             React + Vite + Tailwind
-data/                     jobs (uploads, artifacts, runs), worktrees, testpilot.db (gitignored)
+data/                     jobs (uploads, artifacts, runs), worktrees, sentinel.db (gitignored; testpilot.db in older folders)
 ```
 
 ## Development
 
 ```bash
 cd backend && uv sync --extra dev && uv run pytest        # backend tests
-./testpilot ui --reload --no-open                         # backend with auto-reload
+./sentinel ui --reload --no-open                          # backend with auto-reload
 cd frontend && npm install && npm run dev                 # UI with hot reload on :5173 (proxies to :7777)
 cd frontend && npm run build                              # rebuild frontend/dist
 ```
@@ -214,4 +216,4 @@ cd frontend && npm run build                              # rebuild frontend/dis
 
 v1 (M1–M5) is built. Left from M5: the **pilot run** on the real feature (pick a handful of P0 cases, run steps 5–9 with real keys and devices, and read `pilot_metrics.json`).
 
-Notes on M5 vs the spec: step 6 uses the Anthropic SDK's tool-use loop with Test Pilot's own file tools (read anywhere in the draft suite, write only in the feature folder, lint) rather than the Agent SDK, so it has no shell access and runs offline in tests. Step 7 reads the on-screen elements from Maestro's own failure capture (`screen-hierarchy/`) instead of calling `maestro hierarchy` afterwards, which also works on web.
+Notes on M5 vs the spec: step 6 uses the Anthropic SDK's tool-use loop with Sentinel's own file tools (read anywhere in the draft suite, write only in the feature folder, lint) rather than the Agent SDK, so it has no shell access and runs offline in tests. Step 7 reads the on-screen elements from Maestro's own failure capture (`screen-hierarchy/`) instead of calling `maestro hierarchy` afterwards, which also works on web.

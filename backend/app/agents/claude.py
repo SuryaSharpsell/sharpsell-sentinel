@@ -123,7 +123,7 @@ def _client():
     if not key:
         raise StepError(
             f"No Anthropic API key. Set the {settings.anthropic_api_key_env} environment variable "
-            "and restart Test Pilot."
+            "and restart Sentinel."
         )
     return anthropic.Anthropic(api_key=key, max_retries=3)
 

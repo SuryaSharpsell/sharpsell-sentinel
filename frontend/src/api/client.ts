@@ -147,7 +147,7 @@ export interface AdminSetup {
   settings: { setting: string; warning: string; params: { name: string; allowed: string[]; normal: string; used_by: string[] }[] }[];
   problems: { tc_id: string; text: string }[];
   missing_login: string[];
-  changed: string; // settings Test Pilot changed and has not put back, with their normal values
+  changed: string; // settings Sentinel changed and has not put back, with their normal values
   busy: boolean;
 }
 
@@ -212,7 +212,7 @@ export interface PlanDiff {
 
 export type Platform = "ios" | "android" | "web";
 
-/** The shared Test Pilot suite: passed flows from every job, grouped by feature. */
+/** The shared Sentinel suite: passed flows from every job, grouped by feature. */
 export interface SuiteFlow {
   tc_id: string;
   title: string;
@@ -424,7 +424,7 @@ export interface Flow {
   priority: string | null; // from this job's plan, when the flow has one of its case IDs
 }
 
-/** A flow Test Pilot wrote for this job (steps 6-7), in the job's draft suite. */
+/** A flow Sentinel wrote for this job (steps 6-7), in the job's draft suite. */
 export interface JobFlow {
   tc_id: string;
   title: string;
@@ -503,7 +503,7 @@ export interface Run {
   device_name: string;
   status: "queued" | "running" | "passed" | "failed" | "error" | "cancelled";
   flows: string[];
-  suite_dir: string | null; // Test Pilot's draft or shared suite; null = the app repo's own suite
+  suite_dir: string | null; // Sentinel's draft or shared suite; null = the app repo's own suite
   headless?: boolean; // web runs: no browser window
   include_tags: string;
   exclude_tags: string;

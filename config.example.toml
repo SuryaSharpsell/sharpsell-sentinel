@@ -1,6 +1,6 @@
 # Copy to config.toml and edit. config.toml is gitignored.
 
-# Port for `testpilot ui`. The server only listens on 127.0.0.1.
+# Port for `sentinel ui`. The server only listens on 127.0.0.1.
 port = 7777
 
 # Path to the sharp-sell app repo (relative to this file, or absolute).
@@ -22,7 +22,7 @@ fast = "claude-haiku-5-5"    # column mapping, failure labels
 
 # Maestro CLI and the app repo's Maestro suite.
 [maestro]
-version = "2.11.0"          # the team's pinned version; Test Pilot warns if the installed CLI differs
+version = "2.11.0"          # the team's pinned version; Sentinel warns if the installed CLI differs
 suite_dir = "Maestro"       # inside app_repo_path; holds config.yaml, subflows/, make_evidence_report.py
 # Names of env vars passed to flows as -e LOGIN_EMAIL=... (put the values in .env, never in flows)
 pass_env = ["LOGIN_EMAIL", "LOGIN_OTP"]

@@ -8,7 +8,7 @@
 6. Platform differences use `runFlow` + `when: platform:`; no per-platform copies (`*_ios.yaml`).
 7. No accounts or OTPs in the flow: they come from env (LOGIN_EMAIL, LOGIN_OTP) via the login subflow.
 8. A flow that taps a send control carries the `sends-message` or `can-send` tag, so it stays out of default runs.
-9. Every `id:` is one of the app's semantics IDs (its code, or the uploaded ID list). Test Pilot never makes one up.
+9. Every `id:` is one of the app's semantics IDs (its code, or the uploaded ID list). Sentinel never makes one up.
 10. The app is not restarted for every case: a flow starts with its group's start subflow (subflows/start.yaml), which
     keeps the running app (`launchApp: stopApp: false`) and relaunches only when the app isn't on the group's entry
     screen. Nothing else in the flow (or a subflow it always runs) restarts or clears the app, unless the case is
@@ -356,7 +356,7 @@ def _runflow_targets(text: str) -> list[str]:
 def subflow_issues(path: Path, text: str | None = None, known_ids=None) -> list[Issue]:
     """runFlow files, followed down. Each must exist (paths are relative to the calling file's folder), none may
     lead back to a file already on the way (Maestro only says "Parsing Failed" when it runs), and the subflows in
-    this feature's folder, which Test Pilot writes, must pass the subflow rules."""
+    this feature's folder, which Sentinel writes, must pass the subflow rules."""
     text = path.read_text(errors="replace") if text is None else text
     folder = path.parent
     own = folder.parent if folder.name == "subflows" else folder

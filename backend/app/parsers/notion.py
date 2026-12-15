@@ -69,8 +69,8 @@ class NotionClient:
             raise NotionError("Notion rejected the token. Check NOTION_TOKEN (an internal integration secret, starts with ntn_ or secret_).")
         if r.status_code in (403, 404):
             raise NotionError(
-                "Test Pilot can't see this Notion page. In Notion, open the page, click ••• > Connections, "
-                "and add your Test Pilot integration. Then click Retry."
+                "Sentinel can't see this Notion page. In Notion, open the page, click ••• > Connections, "
+                "and add your Sentinel integration. Then click Retry."
             )
         if r.status_code >= 400:
             raise NotionError(f"Notion API error {r.status_code}: {r.text[:200]}")

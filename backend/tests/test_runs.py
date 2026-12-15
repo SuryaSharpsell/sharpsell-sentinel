@@ -147,7 +147,7 @@ def test_steps_8_and_9_run_suite_and_commit_catalog(client, sample_pdf):
     assert not (repo / "tests" / "catalog").exists()
     catalog = git("show", "testpilot/share-flow-v2:tests/catalog/share-flow-v2.yaml")
     assert "plan_version: 1" in catalog and "id: TC-SF-001" in catalog and "requirements:" in catalog
-    assert git("log", "-1", "--format=%s", "testpilot/share-flow-v2").startswith("Test Pilot: Share flow v2 test catalog")
+    assert git("log", "-1", "--format=%s", "testpilot/share-flow-v2").startswith("Sentinel: Share flow v2 test catalog")
     summary = json.loads((get_settings().job_dir(job_id) / "artifacts" / "summary.json").read_text())
     assert summary["runs"][0]["platform"] == "web" and summary["coverage"]["uncovered"] == []
 

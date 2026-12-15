@@ -1,4 +1,4 @@
-"""Offline stand-in for Claude, for tests and demos: TESTPILOT_FAKE_AI=1 ./testpilot ui
+"""Offline stand-in for Claude, for tests and demos: SENTINEL_FAKE_AI=1 ./sentinel ui
 
 Replies are built from the prompt's input with simple rules, so a whole job runs without an API key.
 The content is placeholder text, not a real test plan.

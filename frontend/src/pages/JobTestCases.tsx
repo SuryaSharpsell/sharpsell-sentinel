@@ -246,7 +246,7 @@ export default function JobTestCases({ job, onOpenFlow }: { job: Job; onOpenFlow
           <select className="input w-48 py-1.5" aria-label="Feature" value={filters.group} onChange={(e) => setFilters({ ...filters, group: e.target.value })}>
             <option value="">All features</option>
             {groups.map((g) => <option key={g} value={g}>{g} ({cases.filter((c) => c.group === g).length})</option>)}
-            {cases.some((c) => c.origin === "suggested") && <option value="suggested">Suggested by Test Pilot</option>}
+            {cases.some((c) => c.origin === "suggested") && <option value="suggested">Suggested by Sentinel</option>}
           </select>
         )}
         {JSON.stringify(filters) !== JSON.stringify(NO_FILTERS) && (
